@@ -12,6 +12,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 
@@ -32,6 +33,9 @@ class ScreenGrabber(
     private val handler = Handler(thread.looper)
     private val lock = Any()
     private var latest: Image? = null
+    @Volatile private var latestAt = 0L          // elapsedRealtime de la dernière image reçue
+    @Volatile var frameCount = 0L
+        private set
     private val projection: MediaProjection
     private val reader: ImageReader
     private val display: VirtualDisplay
@@ -57,6 +61,8 @@ class ScreenGrabber(
             synchronized(lock) {
                 latest?.close()
                 latest = img
+                latestAt = SystemClock.elapsedRealtime()
+                frameCount++
             }
         }, handler)
 
@@ -67,13 +73,34 @@ class ScreenGrabber(
         ) ?: throw IllegalStateException("impossible de créer l'écran virtuel")
     }
 
+    /** Résultat d'une capture : l'image, ou la raison de l'échec. */
+    class Grab(val jpegBase64: String?, val error: String?)
+
     /**
-     * Renvoie la dernière image de l'écran en JPEG base64 (côté long ≤ maxSide), ou null.
-     * Appeler APRÈS avoir masqué le chat et laissé passer ~250 ms.
+     * Capture FRAÎCHE de l'écran en JPEG base64 (côté long ≤ maxSide).
+     * Bloquant (≤ ~1,5 s) : à appeler hors du thread principal, APRÈS avoir masqué le chat.
+     *
+     * Une VirtualDisplay n'envoie une image que quand l'écran change, et certains Android (HyperOS…)
+     * mettent le flux en pause. On force donc une nouvelle composition en rebranchant la surface,
+     * puis on attend une image postérieure à la demande. Jamais d'image périmée : mieux vaut
+     * dire « je ne vois pas » que commenter un ancien écran.
      */
-    fun grabJpegBase64(maxSide: Int = 1280, quality: Int = 80): String? {
-        if (!active) return null
-        val bmp = synchronized(lock) { latest?.let { toBitmap(it) } } ?: return null
+    fun grab(maxSide: Int = 1280, quality: Int = 80): Grab {
+        if (!active) return Grab(null, "le partage d'écran est arrêté")
+        val asked = SystemClock.elapsedRealtime()
+        handler.post {
+            runCatching {
+                display.surface = null
+                display.surface = reader.surface
+            }
+        }
+        val deadline = asked + 1500
+        while (latestAt <= asked && SystemClock.elapsedRealtime() < deadline) Thread.sleep(40)
+        if (latestAt <= asked) {
+            val age = if (latestAt == 0L) "jamais reçue" else "${(asked - latestAt) / 1000} s"
+            return Grab(null, "Android ne m'envoie plus d'image de l'écran (dernière image : $age, $frameCount images au total)")
+        }
+        val bmp = synchronized(lock) { latest?.let { toBitmap(it) } } ?: return Grab(null, "image vide")
         val scale = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
         val out = if (scale < 1f) {
             Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
@@ -84,7 +111,7 @@ class ScreenGrabber(
             os.toByteArray()
         }
         out.recycle()
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return Grab(Base64.encodeToString(bytes, Base64.NO_WRAP), null)
     }
 
     private fun toBitmap(img: Image): Bitmap {

@@ -678,13 +678,23 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             cat.visibility = View.INVISIBLE
             main.postDelayed({
                 worker.execute {
-                    val img = runCatching { g.grabJpegBase64() }.getOrNull()
-                    main.post {
-                        cat.visibility = View.VISIBLE
-                        if (img == null) say("Je n'ai pas réussi à voir l'écran, je réponds sans 🙈", 2500)
-                        else say("Je regarde… 🔍", 30_000)
+                    val grab = runCatching { g.grab() }.getOrElse { ScreenGrabber.Grab(null, it.message ?: "erreur") }
+                    main.post { cat.visibility = View.VISIBLE }
+                    if (grab.jpegBase64 == null) {
+                        // Ne jamais répondre sur une capture absente ou périmée
+                        main.post {
+                            if (mode == Mode.THINK) { mode = Mode.SIT; scheduleIdle(now()) }
+                            showAnswer(Answer(
+                                "ERREUR", "Je ne vois pas ton écran",
+                                "${grab.error}. Range-moi puis relance-moi depuis l'app pour réactiver le partage d'écran. " +
+                                    "Si tu enregistres l'écran en même temps, arrête l'enregistrement : Android ne garde souvent qu'un seul partage.",
+                                emptyList(), emptyList(), "perplexe"
+                            ), question)
+                        }
+                        return@execute
                     }
-                    runBrain(question, img)
+                    main.post { say("Je regarde… 🔍", 30_000) }
+                    runBrain(question, grab.jpegBase64)
                 }
             }, 320)
         } else {

@@ -103,8 +103,11 @@ class MainActivity : Activity() {
         overlayStatus = text("", 14f)
         root.addView(overlayStatus)
         root.addView(button("Autoriser l'affichage par-dessus les apps", "#6D28D9") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            openOverlaySettings()
         })
+        if (isXiaomi) root.addView(text("Xiaomi / Redmi / POCO : dans la page qui s'ouvre, active aussi " +
+            "« Afficher les fenêtres pop-up en arrière-plan ». Puis Paramètres > Applis > PocketCat > Économiseur de batterie " +
+            "> « Aucune restriction », sinon le système range le chat.", 13f, color = "#B45309").apply { setPadding(0, dp(4), 0, dp(4)) })
         notifStatus = text("", 14f)
         root.addView(notifStatus)
         if (Build.VERSION.SDK_INT >= 33) root.addView(button("Autoriser les notifications", "#6D28D9") {
@@ -228,7 +231,7 @@ class MainActivity : Activity() {
         save()
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "Autorise d'abord l'affichage par-dessus les apps", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            openOverlaySettings()
             return
         }
         if (!prefs.hasKey()) Toast.makeText(this, "Pense à mettre une clé API pour que le chat puisse répondre", Toast.LENGTH_LONG).show()
@@ -288,6 +291,20 @@ class MainActivity : Activity() {
         background = rounded(Color.parseColor(color), 14)
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) }
+    }
+
+    private val isXiaomi get() = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
+
+    /** Sur Xiaomi, l'écran standard ouvre la liste de toutes les applis : on vise directement la page de PocketCat. */
+    private fun openOverlaySettings() {
+        if (isXiaomi) {
+            val miui = Intent("miui.intent.action.APP_PERM_EDITOR")
+                .setClassName("com.miui.securitycenter", "com.miui.permcenter.permissions.PermissionsEditorActivity")
+                .putExtra("extra_pkgname", packageName)
+            if (runCatching { startActivity(miui) }.isSuccess) return
+        }
+        runCatching { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+            .onFailure { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 
     companion object { private const val REQ_CAPTURE = 7 }
