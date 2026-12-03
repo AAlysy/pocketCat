@@ -19,6 +19,16 @@ par-dessus TikTok, Facebook ou WhatsApp. On le touche et on lui demande « c'est
 
 Aucune dépendance externe : SDK Android et stdlib Kotlin seulement.
 
+## Anti-arnaque (v0.2)
+
+- **Partager vers PocketCat** : depuis WhatsApp, SMS, Gmail, Facebook… *Partager → Vérifier avec PocketCat*
+  (texte, lien ou capture d'écran). Sélectionner un texte → *Vérifier avec PocketCat* marche aussi.
+- **Vérification locale instantanée** (`ScamCheck`, `LinkAnalyzer`) : faux colis, amendes, CPF, banque,
+  « nouveau numéro », numéros surtaxés, cartes cadeaux, liens raccourcis, faux sites qui imitent une marque
+  ou un site `.gouv.fr`, extensions douteuses, lettres déguisées (punycode)… Les liens ne sont **jamais ouverts**.
+- **Puis avis de l'IA** (Claude + recherche web) si une clé est configurée : texte seul, donc peu coûteux.
+- Les alertes messages (édition complète) utilisent la même analyse.
+
 ## Lancer sur ton téléphone (Windows)
 
 1. Installe **Android Studio**, puis *File > Open* et choisis le dossier `pocketcat`.

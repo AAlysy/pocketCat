@@ -1197,7 +1197,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private fun onMessage(m: IncomingMessage) {
         if (!prefs.messageAlerts) return
         if (mode == Mode.SLEEP) mode = Mode.SIT
-        val suspicious = ScamHeuristics.isSuspicious(m.suspicious)
+        val suspicious = m.score >= 2
         if (mode == Mode.SIT || mode == Mode.WALK) { mode = Mode.FALL; vy = -1500f }
         setOverride(if (suspicious) "panic" else "present", 2500)
         lastInteraction = now()
@@ -1225,7 +1225,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             textSize = 13.5f; setTextColor(Color.DKGRAY); setPadding(0, c.dp(6), 0, c.dp(4))
         })
         box.addView(TextView(c).apply {
-            text = "Il " + m.suspicious.joinToString(", ") + ". Ne clique sur aucun lien avant d'être sûr."
+            text = "Ce message " + m.reasons.take(3).joinToString(", ") + ". Ne clique sur aucun lien et ne donne aucun code avant d'être sûr."
             textSize = 14f; setTextColor(Color.parseColor("#1F2937"))
         })
         val actions = LinearLayout(c).apply { setPadding(0, c.dp(10), 0, 0) }

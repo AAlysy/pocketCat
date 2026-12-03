@@ -30,7 +30,8 @@ class MessageWatcher : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
 
-        listener(IncomingMessage(appName, sender, text, ScamHeuristics.check(text)))
+        val a = ScamCheck.analyze(text)
+        listener(IncomingMessage(appName, sender, text, a.reasons, a.score))
     }
 
     companion object {
