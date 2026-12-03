@@ -43,7 +43,8 @@ object ScamCheck {
         r("imp[oô]ts|ameli|carte vitale|\\bcaf\\b|\\bcpf\\b|mon ?compte ?formation|urssaf|france ?travail|crit'?air", "imite une administration"),
         r("compte (a [ée]t[ée] |est |sera )?(bloqu|suspendu|restreint|d[ée]sactiv)|activit[ée] (inhabituelle|suspecte)|op[ée]ration (suspecte|inhabituelle)", "menace de bloquer un compte", 2),
         r("urgent|imm[ée]diatement|dernier (rappel|avis)|sous 24 ?h|sous 48 ?h|avant minuit|aujourd'hui seulement|d[ée]lai expir", "met la pression pour agir vite"),
-        r("code (de )?(v[ée]rification|confirmation|s[ée]curit[ée])|ne (le )?(partagez|communiquez)|code (re[cç]u )?par sms", "parle d'un code de sécurité", 2),
+        // les vrais SMS de code (« ne le partagez pas ») sont légitimes : on ne signale que la DEMANDE de le donner
+        r("(envoie|envoyez|transf[èée]re|transf[ée]rez|communique|communiquez|donne|donnez|renvoie|renvoyez)-(moi|nous) (le|ce|ton|votre|les) codes?|(me|nous) (lire|donner|envoyer|transmettre|communiquer|dicter|confirmer) (le|ce|ton|votre|les) codes?|\\b(lis|lisez|dicte|dictez)(-moi|-nous)? (le|ce|ton|votre|les) codes?", "demande de transmettre un code reçu par SMS", 3),
         r("conseiller (bancaire|de (votre|ta) banque)|service (des )?fraudes?|opposition sur (votre|ta) carte", "se fait passer pour la banque", 2),
         r("crypto|bitcoin|investis|rendement garanti|placement (s[ûu]r|garanti)|gagn[ée] (jusqu'[àa] )?\\d+ ?(€|euros)", "promet de l'argent facile", 2),
         r("(maman|papa|\\bmam\\b|\\bpap\\b).{0,60}(nouveau num[ée]ro|t[ée]l[ée]phone (cass[ée]|tomb[ée]))", "ressemble à l'arnaque « nouveau numéro »", 3),
@@ -135,7 +136,9 @@ object LinkAnalyzer {
     )
 
     fun extractUrls(text: String): List<String> =
-        URL.findAll(text).map { it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '»') }.distinct().take(5).toList()
+        URL.findAll(text)
+            .filter { m -> m.range.first == 0 || text[m.range.first - 1] != '@' }   // pas les adresses e-mail
+            .map { it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '»') }.distinct().take(5).toList()
 
     fun analyze(text: String): List<Report> = extractUrls(text).map { analyzeUrl(it) }
 
