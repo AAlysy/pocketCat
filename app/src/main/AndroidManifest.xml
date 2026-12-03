@@ -37,15 +37,5 @@
                 android:value="Compagnon animé affiché par-dessus les autres apps, à la demande de l'utilisateur" />
         </service>
 
-        <!-- Optionnel : le chat réagit aux messages reçus et repère les SMS d'arnaque -->
-        <service
-            android:name=".MessageWatcher"
-            android:exported="false"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
     </application>
 </manifest>

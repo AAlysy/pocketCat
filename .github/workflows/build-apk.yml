@@ -24,16 +24,20 @@ jobs:
       - name: Compiler l'APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleStandardDebug assembleFullDebug --stacktrace
 
       - name: Renommer l'APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk PocketCat.apk
+        run: |
+          cp app/build/outputs/apk/standard/debug/app-standard-debug.apk PocketCat.apk
+          cp app/build/outputs/apk/full/debug/app-full-debug.apk PocketCat-complet-adb.apk
 
       # Téléchargeable depuis l'onglet Actions (connecté à GitHub)
       - uses: actions/upload-artifact@v4
         with:
           name: PocketCat-apk
-          path: PocketCat.apk
+          path: |
+            PocketCat.apk
+            PocketCat-complet-adb.apk
 
       # Téléchargeable directement depuis le téléphone : onglet Releases
       - uses: softprops/action-gh-release@v2
@@ -42,6 +46,11 @@ jobs:
           name: PocketCat build ${{ github.run_number }}
           body: |
             APK construit automatiquement depuis le commit ${{ github.sha }}.
-            Sur le téléphone : télécharge PocketCat.apk, ouvre-le et autorise l'installation depuis le navigateur.
-          files: PocketCat.apk
+            **PocketCat.apk** : à télécharger et installer directement sur le téléphone.
+            **PocketCat-complet-adb.apk** : ajoute les alertes messages anti-arnaque. Play Protect bloque
+            l'accès aux notifications pour les APK venant d'un navigateur : à installer depuis un PC avec
+            `adb install -r PocketCat-complet-adb.apk`.
+          files: |
+            PocketCat.apk
+            PocketCat-complet-adb.apk
           make_latest: true

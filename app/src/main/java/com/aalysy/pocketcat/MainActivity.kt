@@ -48,6 +48,10 @@ class MainActivity : Activity() {
     private lateinit var providerGroup: RadioGroup
     private lateinit var preview: ImageView
     private var skin = "grey"
+    private val watcherComponent by lazy { ComponentName(packageName, "com.aalysy.pocketcat.MessageWatcher") }
+    private val hasWatcher by lazy {
+        runCatching { packageManager.getServiceInfo(watcherComponent, 0) }.isSuccess
+    }
     private var size = 96
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -162,17 +166,19 @@ class MainActivity : Activity() {
             })
         })
 
-        // --- messages
+        // --- messages (édition « complète » seulement)
+        alerts = CheckBox(this).apply { text = "Réagir aux messages reçus"; isChecked = prefs.messageAlerts }
+        listenerStatus = text("", 14f)
+        if (hasWatcher) {
         root.addView(section("4. Alertes messages (optionnel)"))
         root.addView(text("Le chat saute quand tu reçois un SMS ou un message, et te prévient si ça ressemble à une arnaque. " +
             "L'analyse de base se fait sur le téléphone ; rien n'est envoyé à l'IA sans ton accord.", 13f, color = "#4B5563"))
-        alerts = CheckBox(this).apply { text = "Réagir aux messages reçus"; isChecked = prefs.messageAlerts }
         root.addView(alerts)
-        listenerStatus = text("", 14f)
         root.addView(listenerStatus)
         root.addView(button("Autoriser l'accès aux notifications", "#6D28D9") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
+        }
 
         root.addView(button("Enregistrer", "#16A34A") {
             save()
@@ -198,7 +204,7 @@ class MainActivity : Activity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         notifStatus.text = if (notif) "✅ Notifications autorisées" else "⚠️ Notifications : recommandé (sinon l'indicateur du chat est masqué)"
         val nm = getSystemService(NotificationManager::class.java)
-        val listener = nm.isNotificationListenerAccessGranted(ComponentName(this, MessageWatcher::class.java))
+        val listener = hasWatcher && nm.isNotificationListenerAccessGranted(watcherComponent)
         listenerStatus.text = if (listener) "✅ Accès aux notifications accordé" else "➖ Accès aux notifications non accordé"
     }
 

@@ -15,6 +15,15 @@ android {
         versionName = "0.1.0"
     }
 
+    // Deux éditions :
+    //  - standard : sans accès aux notifications → s'installe depuis le navigateur (Play Protect OK)
+    //  - full     : + alertes messages anti-arnaque (NotificationListener) → à installer via adb
+    flavorDimensions += "edition"
+    productFlavors {
+        create("standard") { dimension = "edition" }
+        create("full") { dimension = "edition" }
+    }
+
     // Clé de debug fixe, versionnée dans le repo : chaque APK construit par la CI a la même signature,
     // donc une nouvelle version s'installe par-dessus l'ancienne sans désinstaller.
     // (Clé de debug uniquement, mot de passe public « android ». Pour le Play Store il faudra une vraie clé, gardée secrète.)

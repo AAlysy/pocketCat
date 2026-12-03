@@ -66,7 +66,12 @@ Couleur du collier : magenta = calme, bleu = réfléchit, vert = content, orange
 À chaque push sur `main`, GitHub Actions compile l'APK (`.github/workflows/build-apk.yml`).
 
 1. Sur le téléphone, ouvre la page du repo, puis **Releases** et la dernière version (« PocketCat build N »).
-2. Télécharge `PocketCat.apk` et ouvre-le. Android demande d'autoriser l'installation depuis le navigateur : accepte.
+2. Télécharge **`PocketCat.apk`** (édition standard) et ouvre-le. Android demande d'autoriser l'installation depuis le navigateur : accepte.
 3. Les versions suivantes s'installent par-dessus, grâce à la clé de debug fixe `app/debug.keystore`.
+
+**Alertes messages** : elles ne sont que dans `PocketCat-complet-adb.apk`. Play Protect bloque toute app
+installée depuis un navigateur qui demande l'accès aux notifications, une permission très utilisée par
+les malwares bancaires. Pour l'installer : branche le téléphone en USB (débogage USB activé), puis sur
+Windows `winget install Google.PlatformTools` et `adb install -r PocketCat-complet-adb.apk`.
 
 Si la compilation échoue, onglet **Actions**, puis le run en rouge : l'erreur est dans l'étape « Compiler l'APK ».
