@@ -1,0 +1,54 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.aalysy.pocketcat"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.aalysy.pocketcat"
+        minSdk = 29          // Android 10 : MediaProjection en foreground service
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+
+    // Clé de debug fixe, versionnée dans le repo : chaque APK construit par la CI a la même signature,
+    // donc une nouvelle version s'installe par-dessus l'ancienne sans désinstaller.
+    // (Clé de debug uniquement, mot de passe public « android ». Pour le Play Store il faudra une vraie clé, gardée secrète.)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    // Les sprites sont déjà compressés : inutile de les recompresser dans l'APK
+    androidResources {
+        noCompress += "png"
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// Aucune dépendance externe : uniquement le SDK Android et la stdlib Kotlin.
+dependencies {}

@@ -1,0 +1,72 @@
+# PocketCat 🐱
+
+Le petit frère mobile de [KubeCat](https://github.com/AAlysy/kubecat) : un chat qui vit sur l'écran Android,
+par-dessus TikTok, Facebook ou WhatsApp. On le touche et on lui demande « c'est quoi ça ? »,
+« c'est vrai ? », « c'est une arnaque ? ». Il regarde l'écran et répond avec un verdict et des sources.
+
+## Ce qu'il fait (v0.1)
+
+| | |
+|---|---|
+| **Overlay** | Le chat flotte par-dessus toutes les apps (sprites de KubeCat, 5 pelages) |
+| **Physique** | Il tombe, rebondit, se lance comme une balle, marche, s'étire, s'endort après 90 s |
+| **Vacillement** | Accéléromètre : il penche quand le téléphone bouge, reste « debout » quand on l'incline, glisse dans la pente |
+| **Secousse** | Si on secoue le téléphone : « Arrête, j'ai le tournis ! » |
+| **Jouer** | Appui long = caresse (ronron + vibration) · « Attrape-moi » 15 s avec record · « Saute » |
+| **Lire l'écran** | MediaProjection → capture **seulement quand tu poses une question** (le chat se cache pendant la capture) |
+| **Fact-check** | Claude + recherche web (verdict VRAI / FAUX / TROMPEUR / ARNAQUE / PUB / SATIRE / IA / INCERTAIN, indices, sources cliquables) ou Mistral (vision, sans web) |
+| **Messages** | Optionnel : le chat saute quand un SMS ou un WhatsApp arrive, et repère les arnaques localement (colis, amende, CPF, lien raccourci…). « Analyser avec l'IA » envoie le texte au LLM, uniquement sur demande |
+
+Aucune dépendance externe : SDK Android et stdlib Kotlin seulement.
+
+## Lancer sur ton téléphone (Windows)
+
+1. Installe **Android Studio**, puis *File > Open* et choisis le dossier `pocketcat`.
+   Laisse le Gradle sync se terminer. Si Studio propose de mettre à jour AGP ou Kotlin, accepte.
+2. Sur le téléphone : *Paramètres > À propos > appuie 7 fois sur « Numéro de build »*,
+   puis *Options pour les développeurs > Débogage USB*.
+3. Branche le téléphone et clique ▶ **Run**.
+   En ligne de commande : `.\gradlew.bat installDebug`
+4. Dans l'app :
+   - autorise « afficher par-dessus les autres apps » et les notifications ;
+   - colle ta clé Anthropic (console.anthropic.com). Par défaut le modèle est `claude-sonnet-5-5` ; mets `claude-haiku-5-5` pour payer moins cher ;
+   - **Lancer le chat (avec lecture d'écran)** → choisis « Partager tout l'écran ».
+5. Ouvre TikTok, touche le chat, puis « ✅ C'est vrai ? ».
+
+> Sur certains téléphones (Xiaomi, Samsung…), désactive l'optimisation de batterie pour PocketCat,
+> sinon le système peut tuer le chat.
+
+## Architecture
+
+```
+MainActivity      réglages, permissions, consentement de partage d'écran
+CatService        foreground service : fenêtres overlay, boucle Choreographer, physique, jeu, panneau, bulles
+CatView           dessin du sprite + collier recoloré selon l'humeur, inclinaison, écrasement
+ScreenGrabber     MediaProjection + VirtualDisplay + ImageReader → dernière image → JPEG base64
+Brain             appels HTTP Anthropic (web_search) / Mistral, prompt, parsing JSON du verdict
+MessageWatcher    NotificationListenerService + ScamHeuristics (règles locales)
+```
+
+Couleur du collier : magenta = calme, bleu = réfléchit, vert = content, orange = inquiet, rouge = panique.
+
+## Limites connues (à traiter avant le Play Store)
+
+- **Clé API sur le téléphone** : OK pour toi, pas pour le public. Il faudra un petit backend proxy
+  (quota par utilisateur, abonnement, clé côté serveur).
+- **Indicateur de partage d'écran** : Android l'affiche tant que la session est ouverte. Le consentement
+  est redemandé à chaque relance du chat (règle Android 14+).
+- **Applis protégées** (banque, Netflix…) : la capture est noire, c'est voulu par Android.
+- **Rotation** : la capture garde les dimensions du démarrage. Relance le chat après un passage en paysage.
+- **Play Store** : `SYSTEM_ALERT_WINDOW`, `specialUse` et l'accès aux notifications demandent des
+  justifications à la publication.
+- **iOS** : pas d'overlay possible. Il faudra une version Share Extension, widget ou Dynamic Island.
+
+## Installer sans Android Studio
+
+À chaque push sur `main`, GitHub Actions compile l'APK (`.github/workflows/build-apk.yml`).
+
+1. Sur le téléphone, ouvre la page du repo, puis **Releases** et la dernière version (« PocketCat build N »).
+2. Télécharge `PocketCat.apk` et ouvre-le. Android demande d'autoriser l'installation depuis le navigateur : accepte.
+3. Les versions suivantes s'installent par-dessus, grâce à la clé de debug fixe `app/debug.keystore`.
+
+Si la compilation échoue, onglet **Actions**, puis le run en rouge : l'erreur est dans l'étape « Compiler l'APK ».

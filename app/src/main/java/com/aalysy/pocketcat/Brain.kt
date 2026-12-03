@@ -1,0 +1,223 @@
+package com.aalysy.pocketcat
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Réponse structurée du chat. */
+data class Answer(
+    val verdict: String,
+    val title: String,
+    val text: String,
+    val clues: List<String>,
+    val sources: List<Pair<String, String>>,   // (titre, url)
+    val mood: String,
+)
+
+class BrainException(message: String) : Exception(message)
+
+/**
+ * Appelle Claude (API Anthropic, avec recherche web) ou Mistral (vision, sans recherche web).
+ * Bloquant : à appeler hors du thread principal.
+ */
+class Brain(private val prefs: Prefs) {
+
+    private val history = ArrayDeque<Pair<String, String>>()   // (question, réponse) en texte seul
+
+    fun ask(question: String, screenJpegB64: String?): Answer {
+        if (!prefs.hasKey()) throw BrainException("Il me faut une clé API : ouvre PocketCat > Réglages.")
+        val raw = if (prefs.provider == Prefs.PROVIDER_MISTRAL) askMistral(question, screenJpegB64)
+        else askAnthropic(question, screenJpegB64)
+        val answer = parse(raw.first, raw.second)
+        history.addLast(question to answer.text)
+        while (history.size > 4) history.removeFirst()
+        return answer
+    }
+
+    fun forget() = history.clear()
+
+    // ---------------------------------------------------------------- prompt
+
+    private fun systemPrompt(): String {
+        val today = SimpleDateFormat("d MMMM yyyy", Locale.FRANCE).format(Date())
+        val web = prefs.provider == Prefs.PROVIDER_ANTHROPIC && prefs.webSearch
+        return """
+Tu es ${prefs.catName}, un petit chat malin qui vit sur l'écran du téléphone de ton humain.
+On est le $today. Il te montre souvent une capture de son écran (TikTok, Facebook, Instagram, WhatsApp, SMS, sites…)
+et te demande « c'est quoi ça ? », « est-ce que c'est vrai ? » ou « c'est une arnaque ? ».
+
+Ton rôle : l'aider à comprendre et à ne pas se faire avoir. Ton ton est complice et tu tutoies,
+mais sur le fond tu es rigoureux et honnête.
+
+Règles :
+- Décris d'abord ce que tu vois vraiment à l'écran ; n'invente rien que tu ne vois pas.
+- ${if (web) "Pour vérifier une affirmation factuelle, une actu, un chiffre ou une personne, utilise la recherche web avant de conclure." else "Tu n'as PAS accès au web : pour une actu ou une affirmation récente, dis que tu ne peux pas vérifier et mets le verdict INCERTAIN."}
+- Ne cite que des sources réellement consultées. N'invente jamais d'URL.
+- Arnaques typiques : faux colis/amende/CPF/compte bloqué, urgence, lien raccourci ou domaine bizarre,
+  crypto « garantie », faux concours, célébrité qui recommande un placement (souvent deepfake), demande de code ou de paiement.
+- Image ou vidéo générée par IA : donne des indices concrets, et reste prudent (INCERTAIN si tu n'es pas sûr).
+- Si la question n'est pas une vérification (« c'est quoi ? », « explique »), verdict INFO.
+- Réponds dans la langue de la question (français par défaut). Court : 2 à 4 phrases.
+
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
+{
+  "verdict": "INFO | VRAI | FAUX | TROMPEUR | ARNAQUE | PUB | SATIRE | IA | INCERTAIN",
+  "titre": "8 mots maximum",
+  "reponse": "2 à 4 phrases",
+  "indices": ["3 indices concrets maximum"],
+  "sources": [{"titre": "…", "url": "https://…"}],
+  "humeur": "content | inquiet | panique | perplexe"
+}
+humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si arnaque ou danger, perplexe si incertain.
+""".trimIndent()
+    }
+
+    // ---------------------------------------------------------------- Anthropic
+
+    private fun askAnthropic(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
+        val messages = JSONArray()
+        history.forEach { (q, a) ->
+            messages.put(JSONObject().put("role", "user").put("content", q))
+            messages.put(JSONObject().put("role", "assistant").put("content", a))
+        }
+        val content = JSONArray()
+        if (img != null) content.put(
+            JSONObject().put("type", "image").put(
+                "source", JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", img)
+            )
+        )
+        content.put(JSONObject().put("type", "text").put("text", question))
+        messages.put(JSONObject().put("role", "user").put("content", content))
+
+        val body = JSONObject()
+            .put("model", prefs.anthropicModel)
+            .put("max_tokens", 1500)
+            .put("system", systemPrompt())
+            .put("messages", messages)
+        if (prefs.webSearch) body.put(
+            "tools", JSONArray().put(
+                JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)
+            )
+        )
+
+        val text = StringBuilder()
+        val citations = LinkedHashMap<String, String>()   // url -> titre
+        // Avec un outil serveur, l'API peut rendre la main (pause_turn) : on relance une fois.
+        repeat(2) {
+            val res = post(
+                "https://api.anthropic.com/v1/messages", body,
+                mapOf("x-api-key" to prefs.anthropicKey, "anthropic-version" to "2023-06-01")
+            )
+            val blocks = res.optJSONArray("content") ?: JSONArray()
+            for (i in 0 until blocks.length()) {
+                val b = blocks.getJSONObject(i)
+                if (b.optString("type") == "text") {
+                    text.append(b.optString("text"))
+                    val cits = b.optJSONArray("citations") ?: continue
+                    for (j in 0 until cits.length()) {
+                        val c = cits.getJSONObject(j)
+                        val url = c.optString("url")
+                        if (url.startsWith("http")) citations.putIfAbsent(url, c.optString("title", url))
+                    }
+                }
+            }
+            if (res.optString("stop_reason") != "pause_turn") {
+                return text.toString() to citations.map { (u, t) -> t to u }
+            }
+            messages.put(JSONObject().put("role", "assistant").put("content", blocks))
+            body.put("messages", messages)
+        }
+        return text.toString() to citations.map { (u, t) -> t to u }
+    }
+
+    // ---------------------------------------------------------------- Mistral
+
+    private fun askMistral(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt()))
+        history.forEach { (q, a) ->
+            messages.put(JSONObject().put("role", "user").put("content", q))
+            messages.put(JSONObject().put("role", "assistant").put("content", a))
+        }
+        val content = JSONArray().put(JSONObject().put("type", "text").put("text", question))
+        if (img != null) content.put(
+            JSONObject().put("type", "image_url").put("image_url", "data:image/jpeg;base64,$img")
+        )
+        messages.put(JSONObject().put("role", "user").put("content", content))
+
+        val body = JSONObject()
+            .put("model", prefs.mistralModel)
+            .put("max_tokens", 1200)
+            .put("messages", messages)
+            .put("response_format", JSONObject().put("type", "json_object"))
+        val res = post(
+            "https://api.mistral.ai/v1/chat/completions", body,
+            mapOf("Authorization" to "Bearer ${prefs.mistralKey}")
+        )
+        val text = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+        return text to emptyList()
+    }
+
+    // ---------------------------------------------------------------- HTTP + parsing
+
+    private fun post(url: String, body: JSONObject, headers: Map<String, String>): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 15_000
+            readTimeout = 90_000     // la recherche web peut prendre du temps
+            doOutput = true
+            setRequestProperty("content-type", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val txt = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(txt).optJSONObject("error")?.optString("message") }.getOrNull()
+                    ?: runCatching { JSONObject(txt).optString("message") }.getOrNull()
+                throw BrainException(
+                    when (code) {
+                        401 -> "Clé API refusée (401). Vérifie-la dans les réglages."
+                        429 -> "Trop de demandes (429). Réessaie dans un instant."
+                        else -> "Erreur $code : ${msg?.take(160) ?: "réponse inattendue"}"
+                    }
+                )
+            }
+            return JSONObject(txt)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parse(raw: String, citations: List<Pair<String, String>>): Answer {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        val json = if (start >= 0 && end > start) runCatching { JSONObject(raw.substring(start, end + 1)) }.getOrNull() else null
+        if (json == null) {
+            return Answer("INFO", "", raw.trim().ifEmpty { "Je n'ai rien compris… tu peux reformuler ?" }, emptyList(), citations, "perplexe")
+        }
+        val clues = json.optJSONArray("indices")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val src = json.optJSONArray("sources")?.let { a ->
+            (0 until a.length()).mapNotNull { i ->
+                val o = a.optJSONObject(i) ?: return@mapNotNull null
+                val url = o.optString("url")
+                if (url.startsWith("http")) o.optString("titre", url) to url else null
+            }
+        }.orEmpty()
+        // Sources déclarées par le modèle + citations réelles de la recherche web, sans doublons
+        val allSources = (src + citations).distinctBy { it.second }.take(4)
+        return Answer(
+            verdict = json.optString("verdict", "INFO").uppercase().trim(),
+            title = json.optString("titre"),
+            text = json.optString("reponse"),
+            clues = clues.filter { it.isNotBlank() }.take(3),
+            sources = allSources,
+            mood = json.optString("humeur", "content"),
+        )
+    }
+}

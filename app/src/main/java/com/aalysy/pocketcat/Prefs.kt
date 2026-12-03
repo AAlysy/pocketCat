@@ -1,0 +1,65 @@
+package com.aalysy.pocketcat
+
+import android.content.Context
+
+/** Réglages de l'app (SharedPreferences). La clé API reste sur le téléphone. */
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("pocketcat", Context.MODE_PRIVATE)
+
+    var provider: String
+        get() = sp.getString("provider", PROVIDER_ANTHROPIC)!!
+        set(v) = sp.edit().putString("provider", v).apply()
+
+    var anthropicKey: String
+        get() = sp.getString("anthropic_key", "")!!
+        set(v) = sp.edit().putString("anthropic_key", v.trim()).apply()
+
+    var anthropicModel: String
+        get() = sp.getString("anthropic_model", DEFAULT_ANTHROPIC_MODEL)!!
+        set(v) = sp.edit().putString("anthropic_model", v.trim().ifEmpty { DEFAULT_ANTHROPIC_MODEL }).apply()
+
+    var mistralKey: String
+        get() = sp.getString("mistral_key", "")!!
+        set(v) = sp.edit().putString("mistral_key", v.trim()).apply()
+
+    var mistralModel: String
+        get() = sp.getString("mistral_model", DEFAULT_MISTRAL_MODEL)!!
+        set(v) = sp.edit().putString("mistral_model", v.trim().ifEmpty { DEFAULT_MISTRAL_MODEL }).apply()
+
+    /** Recherche web côté Claude (outil serveur web_search) : indispensable pour vérifier une info récente. */
+    var webSearch: Boolean
+        get() = sp.getBoolean("web_search", true)
+        set(v) = sp.edit().putBoolean("web_search", v).apply()
+
+    var catName: String
+        get() = sp.getString("cat_name", "Pixel")!!
+        set(v) = sp.edit().putString("cat_name", v.trim().ifEmpty { "Pixel" }).apply()
+
+    var skin: String
+        get() = sp.getString("skin", "grey")!!
+        set(v) = sp.edit().putString("skin", v).apply()
+
+    /** Taille du chat en dp. */
+    var size: Int
+        get() = sp.getInt("size", 96)
+        set(v) = sp.edit().putInt("size", v.coerceIn(64, 160)).apply()
+
+    var messageAlerts: Boolean
+        get() = sp.getBoolean("message_alerts", true)
+        set(v) = sp.edit().putBoolean("message_alerts", v).apply()
+
+    var bestScore: Int
+        get() = sp.getInt("best_score", 0)
+        set(v) = sp.edit().putInt("best_score", v).apply()
+
+    fun hasKey(): Boolean =
+        if (provider == PROVIDER_MISTRAL) mistralKey.isNotBlank() else anthropicKey.isNotBlank()
+
+    companion object {
+        const val PROVIDER_ANTHROPIC = "anthropic"
+        const val PROVIDER_MISTRAL = "mistral"
+        const val DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+        const val DEFAULT_MISTRAL_MODEL = "mistral-medium-latest"
+        val SKINS = listOf("grey", "black", "orange", "white", "red")
+    }
+}
