@@ -41,6 +41,7 @@ class ScreenGrabber(
     init {
         val mpm = context.getSystemService(MediaProjectionManager::class.java)
         projection = mpm.getMediaProjection(resultCode, data)
+            ?: throw IllegalStateException("consentement de partage d'écran invalide")
         // Obligatoire avant createVirtualDisplay sur Android 14+
         projection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
@@ -63,7 +64,7 @@ class ScreenGrabber(
             "pocketcat", width, height, dpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader.surface, null, handler
-        )
+        ) ?: throw IllegalStateException("impossible de créer l'écran virtuel")
     }
 
     /**
