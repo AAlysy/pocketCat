@@ -2,6 +2,7 @@ package com.aalysy.pocketcat
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -11,20 +12,27 @@ import android.graphics.RectF
 import android.view.View
 
 /**
- * Dessine le chat. La fenêtre est un peu plus grande que le sprite pour qu'il
- * puisse pencher (vaciller) sans être coupé. Pivot = milieu des pattes.
+ * Dessine le chat. La fenêtre est plus grande que les frames pour qu'il puisse pencher
+ * et pour accueillir les grandes poses (accroché au mur, suspendu, bond).
+ *
+ * Ancrage selon la frame :
+ *  - FLOOR   : pattes en bas de la vue (centré)
+ *  - WALL    : collé au bord DROIT de la vue (miroir = mur de gauche)
+ *  - CEILING : pattes en haut de la vue (centré)
  */
 @SuppressLint("ViewConstructor")
-class CatView(context: Context, var sprites: Sprites, private val spriteWidthPx: Int) : View(context) {
+class CatView(context: Context, var sprites: Sprites, spriteWidthPx: Int) : View(context) {
 
-    val spriteHeightPx = spriteWidthPx * Sprites.H / Sprites.W
-    val viewWidth = (spriteWidthPx * 1.35f).toInt()
-    val viewHeight = (spriteHeightPx * 1.2f).toInt()
+    /** pixels écran par pixel de sprite */
+    val k = spriteWidthPx / Sprites.W.toFloat()
+    val viewWidth = (maxOf(Sprites.W * 1.35f, sprites.maxW + 30f) * k).toInt()
+    val viewHeight = (maxOf(Sprites.H * 1.2f, sprites.maxH + 30f) * k).toInt()
+    private val pad = 9f * k
 
     var frame = "sit"
     var facingRight = true
-    var tiltDeg = 0f          // vacillement
-    var squash = 1f           // écrasement à l'atterrissage (scaleY)
+    var tiltDeg = 0f          // vacillement / balancier
+    var squash = 1f           // écrasement à l'atterrissage (scaleY, sol uniquement)
     var collarColor = MOOD_CALM
 
     private val bodyPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
@@ -40,27 +48,50 @@ class CatView(context: Context, var sprites: Sprites, private val spriteWidthPx:
 
     override fun onDraw(canvas: Canvas) {
         val f = sprites.get(frame)
-        val cx = width / 2f
-        val feetY = height - spriteHeightPx * 0.06f
-
-        // ombre au sol (ne penche pas)
-        val sw = spriteWidthPx * 0.5f * (2f - squash).coerceIn(0.8f, 1.3f)
-        shadow.set(cx - sw / 2, feetY - 6f, cx + sw / 2, feetY + 6f)
-        canvas.drawOval(shadow, shadowPaint)
+        val bw = f.body.width * k
+        val bh = f.body.height * k
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2f
 
         canvas.save()
-        canvas.rotate(tiltDeg, cx, feetY)
-        canvas.scale(if (facingRight) 1f else -1f, squash, cx, feetY)
-        dst.set(cx - spriteWidthPx / 2f, feetY - spriteHeightPx * 0.94f, cx + spriteWidthPx / 2f, feetY + spriteHeightPx * 0.06f)
-        canvas.drawBitmap(f.body, null, dst, bodyPaint)
-        f.collar?.let {
+        // miroir autour du centre : un sprite ancré à droite se retrouve ancré à gauche
+        if (!facingRight) canvas.scale(-1f, 1f, cx, h / 2f)
+
+        when (Sprites.anchorOf(frame)) {
+            Sprites.Anchor.FLOOR -> {
+                val feetY = h - pad
+                val sw = 200f * k * 0.5f * (2f - squash).coerceIn(0.8f, 1.3f)
+                shadow.set(cx - sw / 2, feetY - 6f, cx + sw / 2, feetY + 6f)
+                canvas.drawOval(shadow, shadowPaint)
+                // le miroir a déjà inversé l'axe : on garde le signe du vacillement à l'écran
+                canvas.rotate(if (facingRight) tiltDeg else -tiltDeg, cx, feetY)
+                canvas.scale(1f, squash, cx, feetY)
+                dst.set(cx - bw / 2, h - bh, cx + bw / 2, h)
+            }
+            Sprites.Anchor.WALL -> {
+                canvas.rotate((if (facingRight) tiltDeg else -tiltDeg) * 0.25f, w, h / 2f)
+                dst.set(w - bw, (h - bh) / 2f, w, (h + bh) / 2f)
+            }
+            Sprites.Anchor.CEILING -> {
+                // balancier autour des pattes accrochées
+                canvas.rotate(if (facingRight) tiltDeg else -tiltDeg, cx, pad)
+                dst.set(cx - bw / 2, 0f, cx + bw / 2, bh)
+            }
+        }
+        draw(canvas, f.body, f.collar)
+        canvas.restore()
+    }
+
+    private fun draw(canvas: Canvas, body: Bitmap, collar: Bitmap?) {
+        canvas.drawBitmap(body, null, dst, bodyPaint)
+        if (collar != null) {
             if (lastCollarColor != collarColor) {
                 collarPaint.colorFilter = PorterDuffColorFilter(collarColor, PorterDuff.Mode.SRC_IN)
                 lastCollarColor = collarColor
             }
-            canvas.drawBitmap(it, null, dst, collarPaint)
+            canvas.drawBitmap(collar, null, dst, collarPaint)
         }
-        canvas.restore()
     }
 
     companion object {
@@ -69,5 +100,32 @@ class CatView(context: Context, var sprites: Sprites, private val spriteWidthPx:
         val MOOD_WORRIED = Color.parseColor("#F59E0B")
         val MOOD_PANIC = Color.parseColor("#EF4444")
         val MOOD_THINKING = Color.parseColor("#3B82F6")
+    }
+}
+
+/** La souris du jeu : une petite vue déplaçable au doigt. */
+@SuppressLint("ViewConstructor")
+class MouseView(context: Context, private val sprites: MouseSprites, private val k: Float) : View(context) {
+    val viewWidth = ((sprites.maxW + 20) * k).toInt()
+    val viewHeight = ((sprites.maxH + 20) * k).toInt()
+    var frame = "look"
+    var facingRight = true
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val dst = RectF()
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(viewWidth, viewHeight)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val b = sprites.get(frame)
+        val bw = b.width * k
+        val bh = b.height * k
+        val cx = width / 2f
+        canvas.save()
+        if (!facingRight) canvas.scale(-1f, 1f, cx, height / 2f)
+        dst.set(cx - bw / 2, height - bh, cx + bw / 2, height.toFloat())
+        canvas.drawBitmap(b, null, dst, paint)
+        canvas.restore()
     }
 }

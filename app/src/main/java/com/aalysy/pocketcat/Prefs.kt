@@ -52,6 +52,10 @@ class Prefs(context: Context) {
         get() = sp.getInt("best_score", 0)
         set(v) = sp.edit().putInt("best_score", v).apply()
 
+    var bestDodges: Int
+        get() = sp.getInt("best_dodges", 0)
+        set(v) = sp.edit().putInt("best_dodges", v).apply()
+
     fun hasKey(): Boolean =
         if (provider == PROVIDER_MISTRAL) mistralKey.isNotBlank() else anthropicKey.isNotBlank()
 

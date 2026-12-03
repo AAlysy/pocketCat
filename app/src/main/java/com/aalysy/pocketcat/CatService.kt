@@ -45,20 +45,31 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.concurrent.Executors
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
- * Le chat : fenêtres overlay, physique (gravité, lancer, vacillement), jeu,
- * lecture d'écran + questions au LLM, réactions aux messages reçus.
+ * Le chat : fenêtres overlay, physique (gravité, lancer, vacillement), murs et plafond,
+ * secousses, jeux, lecture d'écran + questions au LLM, réactions aux messages reçus.
  */
 class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
-    private enum class Mode { SIT, WALK, FALL, DRAG, SLEEP, THINK, GAME }
+    private enum class Mode {
+        SIT, WALK, FALL, DRAG, SLEEP, THINK, GAME,   // au sol / en l'air
+        CROUCH,                                       // se ramasse avant un saut
+        CLIMB, CLING,                                 // sur un mur
+        HANG, SHIMMY,                                 // au plafond
+        HUNT,                                         // jeu de la souris
+    }
+
+    private enum class Surface { FLOOR, WALL, CEILING }
+    private enum class Hunt { CHASE, CROUCH, POUNCE, LAND, RESULT }
 
     private lateinit var prefs: Prefs
     private lateinit var wm: WindowManager
@@ -77,17 +88,24 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var floorY = 0f
     private var topY = 0f
 
-    // état du chat
+    // état du chat (x, y = coin haut-gauche de sa fenêtre)
     private var mode = Mode.FALL
     private var x = 0f
     private var y = 0f
     private var vx = 0f
     private var vy = 0f
     private var walkDir = 1
+    private var walkThenClimb = false
+    private var wallRight = true
+    private var climbDir = -1             // -1 monte, +1 descend
+    private var climbTargetY = 0f
+    private var jumpVx = 0f
+    private var jumpVy = 0f
     private var modeUntil = 0L
     private var nextIdleAction = 0L
     private var lastInteraction = 0L
     private var nextBlink = 0L
+    private var blinkUntil = 0L
     private var overrideFrame: String? = null
     private var overrideUntil = 0L
     private var mood = CatView.MOOD_CALM
@@ -95,7 +113,6 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var lastFrameNs = 0L
     private var running = false
     private var destroyed = false
-    private var blinkUntil = 0L
     private var panelClosedAt = 0L
 
     // vacillement (ressort amorti piloté par l'accéléromètre)
@@ -103,14 +120,17 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var omega = 0f
     private val up = floatArrayOf(0f, 9.81f, 0f)   // « haut » filtré (gravité) dans le repère du téléphone
     private var linX = 0f
-    private var shakeEnergy = 0f
+
+    // secousses : le chat sort les griffes
+    private var shakeLevel = 0f
+    private var shaking = false
+    private var calmSince = 0L
 
     // tactile
     private var downRawX = 0f
     private var downRawY = 0f
     private var grabDx = 0f
     private var grabDy = 0f
-    private var downTime = 0L
     private var dragging = false
     private var petted = false
     private var velocity: VelocityTracker? = null
@@ -121,6 +141,29 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var gameScore = 0
     private var gameTargetX = 0f
     private var gameSpeed = 0f
+
+    // jeu de la souris
+    private var mouse: MouseView? = null
+    private var mouseParams: WindowManager.LayoutParams? = null
+    private var mouseSprites: MouseSprites? = null
+    private var mx = 0f
+    private var my = 0f
+    private var mouseGrabDx = 0f
+    private var mouseGrabDy = 0f
+    private var mouseMovedAt = 0L
+    private var mouseHiddenUntil = 0L
+    private var mouseTeaseUntil = 0L
+    private var hunt = Hunt.CHASE
+    private var huntT0 = 0L
+    private var huntCooldown = 0L
+    private var huntFromX = 0f
+    private var huntFromY = 0f
+    private var huntToX = 0f
+    private var huntToY = 0f
+    private var huntCaught = false
+    private var huntEnds = 0L
+    private var dodges = 0
+    private var catches = 0
 
     // fenêtres secondaires
     private var panel: View? = null
@@ -195,7 +238,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         CatBus.onMessage = null
         grabber?.stop()
         grabber = null
-        removePanel(); removeBubble(); removeQuip()
+        removePanel(); removeBubble(); removeQuip(); removeMouse()
         if (::cat.isInitialized) runCatching { wm.removeView(cat) }
         worker.shutdownNow()
         super.onDestroy()
@@ -205,8 +248,12 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         super.onConfigurationChanged(newConfig)
         if (!::cat.isInitialized) return
         measureScreen()
-        x = x.coerceIn(0f, (screenW - cat.viewWidth).toFloat())
-        if (mode == Mode.SIT || mode == Mode.WALK || mode == Mode.SLEEP) y = floorY else mode = Mode.FALL
+        x = x.coerceIn(0f, maxX())
+        when (surface()) {
+            Surface.FLOOR -> if (mode == Mode.SIT || mode == Mode.WALK || mode == Mode.SLEEP) y = floorY else mode = Mode.FALL
+            Surface.WALL -> { x = wallX(); y = y.coerceIn(0f, floorY) }
+            Surface.CEILING -> y = 0f
+        }
     }
 
     // =================================================================== mise en place
@@ -216,7 +263,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         sprites = Sprites(this, prefs.skin).also { it.preload() }
         cat = CatView(this, sprites, dp(prefs.size))
         measureScreen()
-        x = screenW - cat.viewWidth - dp(8).toFloat()
+        x = maxX() - dp(8)
         y = screenH * 0.3f
         mode = Mode.FALL
         lastInteraction = now()
@@ -225,7 +272,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x.toInt(); this.y = y.toInt() }
+        ).apply { gravity = Gravity.TOP or Gravity.START; this.x = this@CatService.x.toInt(); this.y = this@CatService.y.toInt() }
         cat.setOnTouchListener { _, e -> onCatTouch(e); true }
         wm.addView(cat, catParams)
 
@@ -271,6 +318,17 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         topY = topInset.toFloat()
     }
 
+    private fun maxX() = (screenW - cat.viewWidth).toFloat().coerceAtLeast(0f)
+    private fun wallX() = if (wallRight) maxX() else 0f
+
+    private fun surface(): Surface = when (mode) {
+        Mode.CLIMB, Mode.CLING -> Surface.WALL
+        Mode.HANG, Mode.SHIMMY -> Surface.CEILING
+        else -> Surface.FLOOR
+    }
+
+    private fun onFloor() = mode == Mode.SIT || mode == Mode.WALK || mode == Mode.SLEEP || mode == Mode.THINK
+
     // =================================================================== boucle d'animation
 
     private fun resumeLoop() {
@@ -298,7 +356,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     }
 
     private fun step(dt: Float, t: Long) {
-        // --- vacillement : le chat reste « debout » par rapport à la vraie gravité, avec du ressort
+        // --- vacillement : debout par rapport à la vraie gravité, avec du ressort
         val roll = Math.toDegrees(atan2(up[0].toDouble(), up[1].toDouble())).toFloat()
         val upright = ((hypot(up[0], up[1]) - 2f) / 4f).coerceIn(0f, 1f)   // téléphone à plat : pas de cible
         val target = (roll * 0.7f * upright).coerceIn(-40f, 40f)
@@ -306,36 +364,54 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         omega += alpha * dt
         theta += omega * dt
         theta = theta.coerceIn(-70f, 70f)
-        shakeEnergy = (shakeEnergy - dt * 25f).coerceAtLeast(0f)
+
+        updateShake(dt, t)
 
         // --- déplacement
         when (mode) {
-            Mode.FALL -> {
-                vy += GRAVITY * dt
-                x += vx * dt; y += vy * dt
-                val maxX = (screenW - cat.viewWidth).toFloat()
-                if (x < 0f) { x = 0f; vx = -vx * 0.55f }
-                if (x > maxX) { x = maxX; vx = -vx * 0.55f }
-                if (y < topY) { y = topY; vy = -vy * 0.4f }
-                if (y >= floorY) {
-                    y = floorY
-                    if (vy > 1400f) {          // rebond
-                        cat.squash = 0.7f
-                        vy = -vy * 0.32f; vx *= 0.7f
-                    } else {
-                        vy = 0f; vx = 0f
-                        cat.squash = 0.82f
-                        setOverride("landing", 350)
-                        mode = Mode.SIT
-                        scheduleIdle(t)
-                    }
-                }
-                if (abs(vx) > 30f) cat.facingRight = vx > 0
-            }
+            Mode.FALL -> stepFall(dt, t)
             Mode.WALK -> {
                 x += walkDir * WALK_SPEED * dt
-                bounceOnSides()
-                if (t > modeUntil) { mode = Mode.SIT; scheduleIdle(t) }
+                if (x <= 0f || x >= maxX()) {
+                    x = x.coerceIn(0f, maxX())
+                    if (walkThenClimb) {
+                        walkThenClimb = false
+                        startClimb(right = x >= maxX() / 2f, upward = true)
+                    } else walkDir = -walkDir
+                }
+                if (mode == Mode.WALK && t > modeUntil && !walkThenClimb) { mode = Mode.SIT; scheduleIdle(t) }
+            }
+            Mode.CROUCH -> if (t > modeUntil) { mode = Mode.FALL; vx = jumpVx; vy = jumpVy }
+            Mode.CLIMB -> {
+                y += climbDir * CLIMB_SPEED * dt
+                if (climbDir < 0 && y <= 0f) {                      // arrivé en haut : passe au plafond
+                    y = 0f; startHang(shimmy = true)
+                } else if (climbDir < 0 && y <= climbTargetY) {
+                    mode = Mode.CLING; modeUntil = t + Random.nextLong(2500, 6000)
+                } else if (climbDir > 0 && y >= floorY) {           // redescendu au sol
+                    y = floorY; mode = Mode.SIT; scheduleIdle(t)
+                }
+            }
+            Mode.CLING -> if (t > modeUntil && !shaking) {
+                when (Random.nextInt(3)) {
+                    0 -> { mode = Mode.CLIMB; climbDir = -1; climbTargetY = -1f }       // jusqu'au plafond
+                    1 -> { mode = Mode.CLIMB; climbDir = 1 }
+                    else -> leaveSurface(jump = true)
+                }
+            }
+            Mode.HANG -> if (t > modeUntil && !shaking) {
+                if (Random.nextFloat() < 0.6f) startHang(shimmy = true) else leaveSurface(jump = false)
+            }
+            Mode.SHIMMY -> {
+                x += walkDir * SHIMMY_SPEED * dt
+                if (x <= 0f || x >= maxX()) {
+                    x = x.coerceIn(0f, maxX())
+                    if (Random.nextBoolean()) {                     // redescend par le mur
+                        startClimb(right = walkDir > 0, upward = false)
+                        y = 0f
+                    } else walkDir = -walkDir
+                }
+                if (mode == Mode.SHIMMY && t > modeUntil) startHang(shimmy = false)
             }
             Mode.GAME -> {
                 val dx = gameTargetX - x
@@ -345,38 +421,29 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                 }
                 if (t > gameEnds) endGame()
             }
+            Mode.HUNT -> stepHunt(dt, t)
             Mode.SIT -> {
                 // téléphone bien penché : le chat glisse vers le bas de la pente
-                if (abs(up[0]) > 4.5f) {
+                if (abs(up[0]) > 4.5f && !shaking) {
                     walkDir = if (up[0] < 0) 1 else -1
-                    x += walkDir * WALK_SPEED * 1.3f * dt
-                    bounceOnSides()
+                    x = (x + walkDir * WALK_SPEED * 1.3f * dt).coerceIn(0f, maxX())
                     lastInteraction = t
-                } else if (t > nextIdleAction && panel == null && bubble == null) {
-                    if (t - lastInteraction > SLEEP_AFTER_MS) { mode = Mode.SLEEP }
-                    else if (Random.nextFloat() < 0.6f) {
-                        mode = Mode.WALK
-                        walkDir = if (Random.nextBoolean()) 1 else -1
-                        modeUntil = t + Random.nextLong(1500, 4500)
-                    } else setOverride(if (Random.nextBoolean()) "stretch" else "happy", 900)
-                    scheduleIdle(t)
+                } else if (t > nextIdleAction && panel == null && bubble == null && !shaking) {
+                    idleAction(t)
                 }
             }
             Mode.SLEEP, Mode.THINK, Mode.DRAG -> Unit
         }
-        if (mode == Mode.WALK || mode == Mode.GAME || (mode == Mode.SIT && abs(up[0]) > 4.5f)) cat.facingRight = walkDir > 0
-
-        // --- secousse : le chat a le tournis
-        if (shakeEnergy > 60f && mode != Mode.DRAG) {
-            shakeEnergy = 0f
-            if (mode == Mode.SLEEP) mode = Mode.SIT
-            setOverride("panic", 1400); setMood(CatView.MOOD_PANIC, 1400)
-            say(listOf("Arrête, j'ai le tournis ! 😵", "Houlà, doucement !! 🙀", "Tremblement de terre ?!").random(), 1800)
-            lastInteraction = t
+        if (mode == Mode.WALK || mode == Mode.GAME || mode == Mode.SHIMMY || (mode == Mode.SIT && abs(up[0]) > 4.5f)) {
+            cat.facingRight = walkDir > 0
         }
 
         cat.squash += (1f - cat.squash) * min(1f, dt * 9f)
-        cat.tiltDeg = if (mode == Mode.DRAG) theta * 0.5f + (vx / 60f).coerceIn(-25f, 25f) else theta
+        cat.tiltDeg = when {
+            mode == Mode.DRAG -> theta * 0.5f + (vx / 60f).coerceIn(-25f, 25f)
+            surface() == Surface.CEILING -> theta * 0.8f + if (mode == Mode.SHIMMY) sin(t / 160.0).toFloat() * 6f else 0f
+            else -> theta
+        }
         cat.frame = currentFrame(t)
         cat.collarColor = if (t < moodUntil) mood else if (mode == Mode.THINK) CatView.MOOD_THINKING else CatView.MOOD_CALM
         cat.invalidate()
@@ -387,20 +454,135 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             runCatching { wm.updateViewLayout(cat, catParams) }
             moveQuip()
         }
+        stepMouseView(t)
+    }
+
+    private fun stepFall(dt: Float, t: Long) {
+        vy += GRAVITY * dt
+        x += vx * dt; y += vy * dt
+        val maxX = maxX()
+        // lancé contre un mur : il s'y agrippe (griffes dehors)
+        if ((x <= 0f || x >= maxX) && abs(vx) > 900f && y < floorY - cat.viewHeight * 0.3f) {
+            wallRight = x >= maxX
+            x = wallX()
+            mode = Mode.CLING; vx = 0f; vy = 0f
+            modeUntil = t + Random.nextLong(2500, 5000)
+            setOverride("cling_panic_0", 500)
+            say(listOf("Agrippé ! 😼", "Griffes dehors !", "Je tiens bon !").random(), 1200)
+            return
+        }
+        if (x < 0f) { x = 0f; vx = -vx * 0.55f }
+        if (x > maxX) { x = maxX; vx = -vx * 0.55f }
+        // lancé vers le haut : il s'accroche au plafond
+        if (y <= 0f) {
+            if (vy < -1200f) { y = 0f; vx = 0f; vy = 0f; startHang(shimmy = false); return }
+            y = 0f; vy = -vy * 0.4f
+        }
+        if (y >= floorY) {
+            y = floorY
+            if (vy > 1400f) {                          // rebond
+                cat.squash = 0.7f
+                if (vy > 3200f) setOverride("dizzy_stars", 1500)
+                vy = -vy * 0.32f; vx *= 0.7f
+            } else {
+                vy = 0f; vx = 0f
+                cat.squash = 0.82f
+                if (overrideFrame != "dizzy_stars") setOverride("landing", 350)
+                mode = Mode.SIT
+                scheduleIdle(t)
+            }
+        }
+        if (abs(vx) > 30f) cat.facingRight = vx > 0
+    }
+
+    /** Ce que fait le chat quand il s'ennuie au sol. */
+    private fun idleAction(t: Long) {
+        if (t - lastInteraction > SLEEP_AFTER_MS) { mode = Mode.SLEEP; scheduleIdle(t); return }
+        val r = Random.nextFloat()
+        when {
+            r < 0.35f -> {
+                mode = Mode.WALK
+                walkDir = if (Random.nextBoolean()) 1 else -1
+                modeUntil = t + Random.nextLong(1500, 4500)
+            }
+            r < 0.55f -> startJump(vxRange = 900f, power = Random.nextFloat())
+            r < 0.80f -> {                               // va grimper au mur le plus proche
+                walkThenClimb = true
+                walkDir = if (x + cat.viewWidth / 2f > screenW / 2f) 1 else -1
+                mode = Mode.WALK
+                modeUntil = t + 20_000
+            }
+            else -> setOverride(listOf("stretch", "happy", "sit").random(), 900)
+        }
+        scheduleIdle(t)
+    }
+
+    private fun startJump(vxRange: Float, power: Float) {
+        mode = Mode.CROUCH
+        modeUntil = now() + 320
+        jumpVx = (Random.nextFloat() - 0.5f) * 2f * vxRange
+        jumpVy = -(2200f + 1400f * power)
+        cat.facingRight = jumpVx >= 0
+    }
+
+    private fun startClimb(right: Boolean, upward: Boolean) {
+        wallRight = right
+        x = wallX()
+        cat.facingRight = right
+        mode = Mode.CLIMB
+        climbDir = if (upward) -1 else 1
+        climbTargetY = if (upward) Random.nextFloat() * floorY * 0.6f else 0f
+        if (upward && Random.nextFloat() < 0.4f) climbTargetY = -1f   // jusqu'au plafond
+    }
+
+    private fun startHang(shimmy: Boolean) {
+        y = 0f
+        mode = if (shimmy) Mode.SHIMMY else Mode.HANG
+        if (shimmy) walkDir = if (x > maxX() / 2f) -1 else 1
+        modeUntil = now() + if (shimmy) Random.nextLong(2000, 5000) else Random.nextLong(2500, 6000)
+    }
+
+    /** Quitte le mur ou le plafond. */
+    private fun leaveSurface(jump: Boolean) {
+        val wasWall = surface() == Surface.WALL
+        mode = Mode.FALL
+        if (wasWall) {
+            vx = (if (wallRight) -1 else 1) * (if (jump) 700f else 250f)
+            vy = if (jump) -900f else 0f
+            cat.facingRight = !wallRight
+        } else { vx = 0f; vy = 0f }
     }
 
     private fun currentFrame(t: Long): String {
+        val surf = surface()
+        // les frames ponctuelles (réactions) sont dessinées au sol : seulement quand il est au sol
         val o = overrideFrame
         if (o != null) {
-            if (t < overrideUntil) return o
-            overrideFrame = null
+            if (t < overrideUntil && (surf == Surface.FLOOR || Sprites.anchorOf(o) == Sprites.Anchor.fromSurface(surf))) return o
+            if (t >= overrideUntil) overrideFrame = null
+        }
+        if (shaking) return when (surf) {
+            Surface.WALL -> if ((t / 110) % 2 == 0L) "cling_panic_0" else "cling_panic_1"
+            Surface.CEILING -> "hang_panic"
+            Surface.FLOOR -> if (mode == Mode.FALL || mode == Mode.DRAG) "puff" else "flat_claws"
         }
         return when (mode) {
             Mode.WALK -> Sprites.WALK[((t / 110) % 6).toInt()]
             Mode.GAME -> Sprites.RUN[((t / 70) % 6).toInt()]
-            Mode.FALL, Mode.DRAG -> "grabbed"
+            Mode.FALL -> when {
+                vy < -500f -> "jump_up"
+                vy > 900f -> "jump_fall"
+                else -> "jump_air"
+            }
+            Mode.DRAG -> "grabbed"
+            Mode.CROUCH -> "jump_crouch"
             Mode.SLEEP -> "sleep"
             Mode.THINK -> "inspect"
+            Mode.CLIMB -> Sprites.CLIMB[((t / 140) % 4).toInt()]
+            Mode.CLING -> if ((t / 900) % 2 == 0L) "cling_0" else "cling_1"
+            Mode.HANG -> listOf("hang_0", "hang_1", "hang_0", "hang_2")[((t / 700) % 4).toInt()]
+            Mode.SHIMMY -> if ((t / 260) % 2 == 0L) "hang_one_0" else "hang_one_1"
+            Mode.HUNT -> huntFrame(t)
             Mode.SIT -> {
                 if (abs(up[0]) > 4.5f) return Sprites.WALK[((t / 90) % 6).toInt()]
                 if (t > nextBlink) { blinkUntil = t + 160; nextBlink = t + Random.nextLong(2500, 6000) }
@@ -409,13 +591,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         }
     }
 
-    private fun bounceOnSides() {
-        val maxX = (screenW - cat.viewWidth).toFloat()
-        if (x < 0f) { x = 0f; walkDir = 1 }
-        if (x > maxX) { x = maxX; walkDir = -1 }
-    }
-
-    private fun scheduleIdle(t: Long) { nextIdleAction = t + Random.nextLong(6000, 14000) }
+    private fun scheduleIdle(t: Long) { nextIdleAction = t + Random.nextLong(5000, 12000) }
     private fun setOverride(frame: String, ms: Long) { overrideFrame = frame; overrideUntil = now() + ms }
     private fun setMood(color: Int, ms: Long) { mood = color; moodUntil = now() + ms }
     private fun now() = System.currentTimeMillis()
@@ -425,7 +601,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         cat.performHapticFeedback(c)
     }
 
-    // =================================================================== capteurs
+    // =================================================================== capteurs et secousses
 
     override fun onSensorChanged(e: SensorEvent) {
         val a = 0.9f
@@ -435,10 +611,49 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         val lz = e.values[2] - up[2]
         linX = lx
         val mag = sqrt(lx * lx + ly * ly + lz * lz)
-        if (mag > 14f) shakeEnergy += mag * 0.5f
+        if (mag > 11f) shakeLevel = (shakeLevel + mag * 0.6f).coerceAtMost(200f)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+    /** Secousse : griffes dehors, il s'accroche à ce qu'il peut. Puis il a le tournis. */
+    private fun updateShake(dt: Float, t: Long) {
+        shakeLevel = (shakeLevel - dt * 45f).coerceAtLeast(0f)
+        if (mode == Mode.DRAG || mode == Mode.HUNT) { shaking = false; return }
+        if (!shaking && shakeLevel > 30f) {
+            shaking = true
+            calmSince = 0L
+            lastInteraction = t
+            overrideFrame = null
+            when (mode) {
+                Mode.FALL, Mode.CROUCH -> {                   // en l'air : il plante ses griffes dans le mur le plus proche
+                    wallRight = x + cat.viewWidth / 2f > screenW / 2f
+                    x = wallX(); vx = 0f; vy = 0f
+                    y = y.coerceIn(0f, floorY)
+                    mode = Mode.CLING
+                }
+                Mode.CLIMB -> mode = Mode.CLING
+                Mode.SHIMMY -> mode = Mode.HANG
+                Mode.SLEEP, Mode.WALK, Mode.GAME, Mode.THINK -> { if (mode == Mode.GAME) endGame(); mode = Mode.SIT; y = floorY }
+                else -> Unit
+            }
+            setMood(CatView.MOOD_PANIC, 60_000)
+            haptic(strong = true)
+            say(listOf("Au secours !! 🙀", "Griffes dehors !!", "Tremblement de terre ?!", "Arrête de secouer !! 😾").random(), 1800)
+        } else if (shaking) {
+            if (shakeLevel < 10f) {
+                if (calmSince == 0L) calmSince = t
+                if (t - calmSince > 700) {
+                    shaking = false
+                    setMood(CatView.MOOD_WORRIED, 2500)
+                    when (surface()) {
+                        Surface.FLOOR -> { setOverride("dizzy_stars", 1800); say("J'ai la tête qui tourne… 😵‍💫", 1800) }
+                        else -> { modeUntil = t + Random.nextLong(1500, 3500); say("Ouf… je ne lâche pas ! 😼", 1500) }
+                    }
+                }
+            } else calmSince = 0L
+        }
+    }
 
     // =================================================================== tactile
 
@@ -448,7 +663,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = e.rawX; downRawY = e.rawY
                 grabDx = e.rawX - x; grabDy = e.rawY - y
-                downTime = t; dragging = false; petted = false
+                dragging = false; petted = false
                 velocity?.recycle(); velocity = VelocityTracker.obtain().also { track(it, e) }
                 lastInteraction = t
                 main.postDelayed(petCheck, 650)
@@ -459,6 +674,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                     dragging = true
                     main.removeCallbacks(petCheck)
                     if (mode == Mode.GAME) endGame()
+                    if (mode == Mode.HUNT) endMouseGame()
                     mode = Mode.DRAG
                     removePanel()
                 }
@@ -473,8 +689,8 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                 velocity?.let { track(it, e) }
                 if (dragging) {
                     velocity?.computeCurrentVelocity(1000)
-                    vx = (velocity?.xVelocity ?: 0f).coerceIn(-4000f, 4000f)
-                    vy = (velocity?.yVelocity ?: 0f).coerceIn(-4500f, 4500f)
+                    vx = (velocity?.xVelocity ?: 0f).coerceIn(-4500f, 4500f)
+                    vy = (velocity?.yVelocity ?: 0f).coerceIn(-5000f, 5000f)
                     mode = Mode.FALL
                     if (hypot(vx, vy) > 2500f) say(listOf("Wiiiii ! 🚀", "Je voooole !", "Hé ho !! 😾").random(), 1200)
                 } else if (!petted) onCatTap()
@@ -497,7 +713,8 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         if (dragging) return@Runnable
         petted = true
         if (mode == Mode.SLEEP) mode = Mode.SIT
-        setOverride("happy", 1800); setMood(CatView.MOOD_HAPPY, 1800)
+        if (onFloor()) setOverride("happy", 1800)
+        setMood(CatView.MOOD_HAPPY, 1800)
         cat.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         say(listOf("Purrrr… 💜", "Encore ! 😻", "Ronron ron…").random(), 1800)
     }
@@ -512,16 +729,17 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                 pickGameTarget()
                 say("$gameScore !", 600)
             }
+            Mode.HUNT -> say("Bouge la souris, pas moi ! 🐭", 1200)
             Mode.SLEEP -> { mode = Mode.SIT; setOverride("stretch", 900); say("Mmh… quoi ? 😴", 1500) }
             Mode.THINK -> say("Attends, je regarde… 🔍", 1500)
             else -> if (panel != null) removePanel() else if (now() - panelClosedAt > 350) showPanel()
         }
     }
 
-    // =================================================================== jeu
+    // =================================================================== jeu « attrape-moi »
 
     private fun startGame() {
-        removePanel(); removeBubble()
+        removePanel(); removeBubble(); endMouseGame()
         gameScore = 0
         gameSpeed = dp(320).toFloat()
         gameEnds = now() + 15_000
@@ -533,7 +751,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
     private fun pickGameTarget() {
         var tx: Float
-        do { tx = Random.nextFloat() * (screenW - cat.viewWidth) } while (abs(tx - x) < screenW * 0.25f && screenW > 0)
+        do { tx = Random.nextFloat() * maxX() } while (abs(tx - x) < screenW * 0.25f && screenW > cat.viewWidth * 2)
         gameTargetX = tx
     }
 
@@ -546,6 +764,154 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         else "Tu m'as attrapé $gameScore fois (record : $best) 😼"
         setOverride("happy", 1500); setMood(CatView.MOOD_HAPPY, 1500)
         say(msg, 3000)
+    }
+
+    // =================================================================== jeu de la souris (comme KubeCat)
+    // Le chat chasse la souris, se tapit, bondit et atterrit dessus. L'utilisateur déplace la souris au doigt.
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun startMouseGame() {
+        removePanel(); removeBubble()
+        if (mode == Mode.GAME) endGame()
+        val ms = mouseSprites ?: MouseSprites(this).also { mouseSprites = it }
+        val mv = MouseView(this, ms, cat.k)
+        mx = screenW / 2f - mv.viewWidth / 2f
+        my = screenH * 0.45f
+        val p = overlayParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = mx.toInt(); y = my.toInt() }
+        mv.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { mouseGrabDx = e.rawX - mx; mouseGrabDy = e.rawY - my }
+                MotionEvent.ACTION_MOVE -> {
+                    val nx = (e.rawX - mouseGrabDx).coerceIn(0f, (screenW - mv.viewWidth).toFloat())
+                    val ny = (e.rawY - mouseGrabDy).coerceIn(topY, (screenH - mv.viewHeight).toFloat())
+                    if (abs(nx - mx) > 0.5f) mv.facingRight = nx > mx
+                    mx = nx; my = ny
+                    mouseMovedAt = now()
+                }
+            }
+            true
+        }
+        wm.addView(mv, p)
+        mouse = mv; mouseParams = p
+        dodges = 0; catches = 0
+        hunt = Hunt.CHASE; huntT0 = now(); huntCooldown = now() + 1200
+        huntEnds = now() + 30_000
+        mode = Mode.HUNT
+        mouseHiddenUntil = 0L; mouseTeaseUntil = 0L
+        say("Bouge la souris avec ton doigt pour qu'il ne l'attrape pas ! 30 s 🐭", 2600)
+    }
+
+    private fun stepHunt(dt: Float, t: Long) {
+        val mv = mouse ?: run { mode = Mode.FALL; return }
+        if (t > huntEnds && hunt == Hunt.CHASE) { endMouseGame(); return }
+        // point visé : le centre de la souris ; point du chat : ses pattes avant
+        val tx = mx + mv.viewWidth / 2f - cat.viewWidth / 2f
+        val ty = my + mv.viewHeight - cat.viewHeight
+        val dx = tx - x
+        val dy = ty - y
+        val dist = hypot(dx, dy)
+        val el = t - huntT0
+        fun go(h: Hunt) { hunt = h; huntT0 = t }
+        when (hunt) {
+            Hunt.CHASE -> {
+                if (abs(dx) > 4f) cat.facingRight = dx > 0
+                if (dist < POUNCE_RANGE * cat.k && t > huntCooldown && t > mouseHiddenUntil) { go(Hunt.CROUCH); return }
+                val speed = (CHASE_SPEED + 18f * (catches + dodges)) * cat.k
+                val step = min(dist, speed * dt)
+                if (dist > 0.5f) { x += dx / dist * step; y += dy / dist * step }
+            }
+            Hunt.CROUCH -> {
+                if (abs(dx) > 4f) cat.facingRight = dx > 0
+                if (el > 450) {
+                    huntFromX = x; huntFromY = y; huntToX = tx; huntToY = ty
+                    go(Hunt.POUNCE)
+                }
+            }
+            Hunt.POUNCE -> {
+                val u = min(1f, el / 320f)
+                x = huntFromX + (huntToX - huntFromX) * u
+                y = huntFromY + (huntToY - huntFromY) * u - 120f * cat.k * sin(PI * u).toFloat()
+                if (u >= 1f) go(Hunt.LAND)
+            }
+            Hunt.LAND -> if (el > 250) {
+                huntCaught = dist <= CATCH_RADIUS * cat.k
+                if (huntCaught) {
+                    catches++
+                    mouseHiddenUntil = t + 1300
+                    setMood(CatView.MOOD_HAPPY, 1300)
+                    say("Attrapée ! 🐭 ($catches)", 1200)
+                } else {
+                    dodges++
+                    mouseTeaseUntil = t + 900
+                    say(listOf("Raté… 😾", "Elle est rapide !", "Grrr…").random(), 900)
+                }
+                go(Hunt.RESULT)
+            }
+            Hunt.RESULT -> if (el > (if (huntCaught) 1300 else 900)) {
+                huntCooldown = t + 700
+                if (huntCaught) {                       // la souris réapparaît loin du chat
+                    mx = if (x > screenW / 2f) dp(16).toFloat() else (screenW - mv.viewWidth - dp(16)).toFloat()
+                    my = (topY + Random.nextFloat() * (screenH * 0.6f)).coerceAtMost((screenH - mv.viewHeight).toFloat())
+                }
+                go(Hunt.CHASE)
+            }
+        }
+        x = x.coerceIn(0f, maxX())
+        y = y.coerceIn(0f, floorY)
+    }
+
+    private fun huntFrame(t: Long): String = when (hunt) {
+        Hunt.CHASE -> {
+            val mv = mouse
+            val far = mv != null && hypot(mx - x, my - y) > screenW * 0.45f
+            if (far) "dash" else Sprites.RUN[((t / 70) % 6).toInt()]
+        }
+        Hunt.CROUCH -> if ((t / 120) % 2 == 0L) "hunt_0" else "hunt_1"
+        Hunt.POUNCE -> "pounce"
+        Hunt.LAND -> "pounce_land"
+        Hunt.RESULT -> if (huntCaught) "caught" else "missed"
+    }
+
+    private fun stepMouseView(t: Long) {
+        val mv = mouse ?: return
+        val p = mouseParams ?: return
+        val hidden = t < mouseHiddenUntil
+        mv.visibility = if (hidden && hunt != Hunt.RESULT) View.INVISIBLE else View.VISIBLE
+        mv.frame = when {
+            hidden -> "dizzy"
+            t < mouseTeaseUntil -> "tease"
+            hunt == Hunt.CROUCH || hunt == Hunt.POUNCE -> "scared"
+            t - mouseMovedAt < 150 -> MouseSprites.RUN[((t / 90) % 4).toInt()]
+            else -> "look"
+        }
+        // pendant la capture la souris reste visible (étourdie) sous le chat, puis disparaît
+        if (hidden && hunt == Hunt.RESULT && t - huntT0 > 500) mv.visibility = View.INVISIBLE
+        mv.invalidate()
+        val nx = mx.toInt(); val ny = my.toInt()
+        if (nx != p.x || ny != p.y) {
+            p.x = nx; p.y = ny
+            runCatching { wm.updateViewLayout(mv, p) }
+        }
+    }
+
+    private fun endMouseGame() {
+        if (mouse == null) return
+        removeMouse()
+        if (mode == Mode.HUNT) { mode = Mode.FALL; vx = 0f; vy = 0f }
+        val best = prefs.bestDodges
+        val msg = if (dodges > best && dodges > 0) { prefs.bestDodges = dodges; "Record ! La souris a esquivé $dodges fois 🏆 (attrapée $catches fois)" }
+        else "Souris : $dodges esquives · Chat : $catches prises 🐭"
+        setMood(if (catches > dodges) CatView.MOOD_HAPPY else CatView.MOOD_WORRIED, 2500)
+        say(msg, 3500)
+    }
+
+    private fun removeMouse() {
+        mouse?.let { runCatching { wm.removeView(it) } }
+        mouse = null; mouseParams = null
     }
 
     // =================================================================== panneau de questions
@@ -615,14 +981,18 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         root.addView(screenBox)
 
         val play = LinearLayout(c).apply { setPadding(0, c.dp(4), 0, 0) }
-        play.addView(c.chip("🎾 Jouer", Color.parseColor("#DCFCE7"), Color.parseColor("#166534")) { startGame() },
+        play.addView(c.chip("🐭 Souris", Color.parseColor("#DCFCE7"), Color.parseColor("#166534")) { startMouseGame() },
             LinearLayout.LayoutParams(0, -2, 1f))
-        play.addView(c.chip("🦘 Saute", Color.parseColor("#E0F2FE"), Color.parseColor("#075985")) {
-            removePanel(); mode = Mode.FALL; vy = -2600f; vx = (Random.nextFloat() - 0.5f) * 1200f
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(6) })
-        play.addView(c.chip("💤 Dodo", Color.parseColor("#F1F5F9"), Color.parseColor("#334155")) {
-            removePanel(); mode = Mode.SLEEP; y = floorY
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(6) })
+        play.addView(c.chip("🎾 Attrape", Color.parseColor("#FEF3C7"), Color.parseColor("#92400E")) { startGame() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = c.dp(6) })
+        play.addView(c.chip("🦘", Color.parseColor("#E0F2FE"), Color.parseColor("#075985")) {
+            removePanel()
+            if (onFloor()) startJump(vxRange = 700f, power = 1f) else leaveSurface(jump = true)
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
+        play.addView(c.chip("💤", Color.parseColor("#F1F5F9"), Color.parseColor("#334155")) {
+            removePanel()
+            if (onFloor()) { mode = Mode.SLEEP; y = floorY } else say("Je ne dors pas accroché ! 🙀", 1500)
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
         play.addView(c.chip("⚙️", Color.parseColor("#F1F5F9"), Color.parseColor("#334155")) {
             removePanel()
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -670,7 +1040,8 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private fun askBrain(question: String, useScreen: Boolean) {
         removeBubble(); removeQuip()
         if (mode == Mode.GAME) endGame()
-        if (mode != Mode.FALL && mode != Mode.DRAG) { mode = Mode.THINK; y = floorY }
+        endMouseGame()
+        if (onFloor()) { mode = Mode.THINK; y = floorY }
         lastInteraction = now()
         val g = grabber
         if (useScreen && g != null && g.active) {
@@ -959,6 +1330,11 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         private const val NOTIF_ID = 42
         private const val GRAVITY = 5200f          // px/s²
         private const val WALK_SPEED = 160f        // px/s
+        private const val CLIMB_SPEED = 220f       // px/s
+        private const val SHIMMY_SPEED = 150f      // px/s
+        private const val CHASE_SPEED = 260f       // px de sprite/s (multiplié par l'échelle du chat)
+        private const val POUNCE_RANGE = 230f      // px de sprite
+        private const val CATCH_RADIUS = 95f       // px de sprite
         private const val SLEEP_AFTER_MS = 90_000L
 
         @Volatile var isRunning = false
