@@ -74,7 +74,7 @@ class ScreenGrabber(
     }
 
     /** Résultat d'une capture : l'image, ou la raison de l'échec. */
-    class Grab(val jpegBase64: String?, val error: String?)
+    class Grab(val jpegBase64: String?, val error: String?, val bitmap: Bitmap? = null)
 
     /**
      * Capture FRAÎCHE de l'écran en JPEG base64 (côté long ≤ maxSide).
@@ -85,7 +85,7 @@ class ScreenGrabber(
      * puis on attend une image postérieure à la demande. Jamais d'image périmée : mieux vaut
      * dire « je ne vois pas » que commenter un ancien écran.
      */
-    fun grab(maxSide: Int = 1280, quality: Int = 80): Grab {
+    fun grab(maxSide: Int = 1280, quality: Int = 80, asBitmap: Boolean = false): Grab {
         if (!active) return Grab(null, "le partage d'écran est arrêté")
         val asked = SystemClock.elapsedRealtime()
         handler.post {
@@ -106,6 +106,7 @@ class ScreenGrabber(
             Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
                 .also { bmp.recycle() }
         } else bmp
+        if (asBitmap) return Grab(null, null, out)      // l'appelant le recycle
         val bytes = ByteArrayOutputStream().use { os ->
             out.compress(Bitmap.CompressFormat.JPEG, quality, os)
             os.toByteArray()

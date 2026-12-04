@@ -953,16 +953,15 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         listOf(
             "🔍 C'est quoi ?" to "C'est quoi ce que je regarde ? Explique-moi simplement.",
             "✅ C'est vrai ?" to "Est-ce que ce que je vois à l'écran est vrai ? Vérifie.",
-            "🚨 Arnaque ?" to "Est-ce que c'est une arnaque ou une pub déguisée ?",
+            "🤖 Fait par IA ?" to "Est-ce que cette image ou cette vidéo a été générée par IA ? Donne des indices.",
         ).forEachIndexed { i, (label, q) ->
             quick.addView(c.chip(label) { ask(q) }, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 if (i > 0) marginStart = c.dp(6)
             })
         }
         root.addView(quick)
-        root.addView(c.chip("📋 Vérifier un message ou un lien", Color.parseColor("#7C3AED"), Color.WHITE) {
-            removePanel()
-            startActivity(Intent(this, ShareActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        root.addView(c.chip("🚨 Arnaque ? Vérifier le message à l'écran", Color.parseColor("#7C3AED"), Color.WHITE) {
+            removePanel(); checkScreen()
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(8) })
 
         val inputRow = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -1078,6 +1077,85 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         }
     }
 
+    /**
+     * « Arnaque ? » : le chat lit lui-même l'écran (OCR sur le téléphone), analyse le texte et les liens
+     * en local, puis demande l'avis de l'IA sur le TEXTE seul (peu coûteux). On ne touche jamais au message.
+     */
+    private fun checkScreen() {
+        val g = grabber
+        if (g == null || !g.active) {
+            say("Je ne vois pas ton écran 🙈 Fais une capture du message et partage-la-moi (Partager → Vérifier avec PocketCat).", 6000)
+            return
+        }
+        removeBubble(); removeQuip()
+        if (mode == Mode.GAME) endGame()
+        endMouseGame()
+        if (onFloor()) { mode = Mode.THINK; y = floorY }
+        cat.visibility = View.INVISIBLE
+        main.postDelayed({
+            worker.execute {
+                val grab = runCatching { g.grab(maxSide = 2000, asBitmap = true) }
+                    .getOrElse { ScreenGrabber.Grab(null, it.message ?: "erreur") }
+                main.post { cat.visibility = View.VISIBLE }
+                val bmp = grab.bitmap
+                if (bmp == null) {
+                    main.post {
+                        if (mode == Mode.THINK) { mode = Mode.SIT; scheduleIdle(now()) }
+                        showAnswer(Answer("ERREUR", "Je ne vois pas ton écran", "${grab.error}. Range-moi puis relance-moi depuis l'app.",
+                            emptyList(), emptyList(), "perplexe"), "")
+                    }
+                    return@execute
+                }
+                val text = runCatching { Ocr.read(bmp) }.getOrDefault("")
+                bmp.recycle()
+                val a = ScamCheck.analyze(text)
+                main.post {
+                    if (mode == Mode.THINK && !prefs.hasKey()) { mode = Mode.SIT; scheduleIdle(now()) }
+                    showLocalVerdict(a, text.isNotBlank())
+                }
+                if (prefs.hasKey() && text.isNotBlank()) {
+                    main.post { say("Je vérifie plus en détail… 🔍", 30_000) }
+                    val question = buildString {
+                        append("Voici le texte lu sur mon écran (message, SMS, mail ou publication). ")
+                        append("Est-ce une arnaque, une fausse info ou une pub déguisée ? Dis-moi quoi faire.\n")
+                        if (a.reasons.isNotEmpty()) append("Indices repérés automatiquement : ${a.reasons.joinToString("; ")}.\n")
+                        append("Texte lu à l'écran :\n\"\"\"\n${text.take(3500)}\n\"\"\"\n")
+                        append("Ne visite pas les liens suspects : vérifie la réputation des domaines et les arnaques connues.")
+                    }
+                    runBrain(question, null)
+                }
+            }
+        }, 320)
+    }
+
+    private fun showLocalVerdict(a: ScamCheck.Analysis, sawText: Boolean) {
+        val (verdict, title, frame, color) = when (a.level) {
+            ScamCheck.Level.DANGER -> Quad("ARNAQUE", "Arnaque très probable !", "panic", CatView.MOOD_PANIC)
+            ScamCheck.Level.SUSPECT -> Quad("SUSPECT", "Ça sent l'arnaque", "worried", CatView.MOOD_WORRIED)
+            ScamCheck.Level.PRUDENCE -> Quad("INCERTAIN", "Un détail me gêne", "confused", CatView.MOOD_WORRIED)
+            ScamCheck.Level.RAS -> Quad("INFO", if (sawText) "Rien de louche repéré" else "Je n'ai pas réussi à lire l'écran", "inspect", CatView.MOOD_CALM)
+        }
+        setOverride(frame, 3500); setMood(color, 6000)
+        if (a.level == ScamCheck.Level.DANGER) haptic(strong = true)
+        val body = when {
+            !sawText -> "Ouvre le message en entier à l'écran puis redemande-moi. Tu peux aussi m'envoyer une capture (Partager → Vérifier avec PocketCat)."
+            a.reasons.isEmpty() -> "Aucun signe d'arnaque connu dans ce que je vois. Ça ne garantit pas que c'est sûr : en cas de doute, passe par l'appli ou le site officiel."
+            else -> "Ce message " + a.reasons.take(4).joinToString(", ") + "."
+        }
+        val advice = if (a.level >= ScamCheck.Level.SUSPECT) listOf(
+            "Ne touche pas au lien, ne donne aucun code ni coordonnées bancaires.",
+            "Passe toi-même par l'appli ou le site officiel (banque, La Poste, impôts…).",
+            "Signale le SMS en le transférant gratuitement au 33700, puis supprime-le.",
+        ) else emptyList()
+        val sites = a.links.filter { it.score > 0 }.map { "⚠️ " + it.host }
+        showAnswer(Answer(verdict, title, body, advice + sites, emptyList(), when (a.level) {
+            ScamCheck.Level.DANGER -> "panique"; ScamCheck.Level.SUSPECT -> "inquiet"
+            ScamCheck.Level.PRUDENCE -> "perplexe"; ScamCheck.Level.RAS -> "content"
+        }), "")
+    }
+
+    private data class Quad(val verdict: String, val title: String, val frame: String, val color: Int)
+
     /** Sur le thread worker. */
     private fun runBrain(question: String, img: String?) {
         val result = runCatching { brain.ask(question, img) }
@@ -1165,7 +1243,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         })
         actions.addView(c.chip("💬 Autre question") { removeBubble(); showPanel() },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
-        if (a.verdict == "ERREUR") actions.addView(c.chip("↻ Réessayer") { removeBubble(); askBrain(question, grabber?.active == true) },
+        if (a.verdict == "ERREUR" && question.isNotBlank()) actions.addView(c.chip("↻ Réessayer") { removeBubble(); askBrain(question, grabber?.active == true) },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
         box.addView(actions)
 

@@ -59,5 +59,8 @@ kotlin {
     }
 }
 
-// Aucune dépendance externe : uniquement le SDK Android et la stdlib Kotlin.
-dependencies {}
+dependencies {
+    // Reconnaissance de texte SUR le téléphone (modèle embarqué, aucun envoi réseau) :
+    // le chat lit l'écran ou une capture sans qu'on ait à toucher le message suspect.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+}

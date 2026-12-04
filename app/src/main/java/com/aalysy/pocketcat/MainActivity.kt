@@ -169,7 +169,7 @@ class MainActivity : Activity() {
 
     private fun quickActions(): View {
         val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
-        row.addView(actionTile("🔍", "Vérifier un message", "SMS, lien, mail…") { showCheckDialog() },
+        row.addView(actionTile("🔍", "Vérifier un message", "Sans toucher au lien") { showCheckDialog() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         row.addView(actionTile("📤", "Depuis une appli", "Partager → PocketCat") { showShareHelp() },
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
@@ -384,10 +384,11 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Vérifier depuis n'importe quelle appli")
             .setMessage(
-                "• Un SMS, un mail ou un message WhatsApp : appui long → Partager → « Vérifier avec PocketCat ».\n\n" +
-                    "• Un texte : sélectionne-le → ⋮ → « Vérifier avec PocketCat ».\n\n" +
-                    "• Une publication ou une pub : fais une capture d'écran → Partager → « Vérifier avec PocketCat ».\n\n" +
-                    "${prefs.catName} répond tout de suite, puis vérifie sur le web si une clé IA est configurée."
+                "📸 Le plus sûr : ne touche pas au message. Ouvre-le, fais une capture d'écran (marche + volume bas), " +
+                    "puis Partager → « Vérifier avec PocketCat ». ${prefs.catName} lit la capture sur ton téléphone.\n\n" +
+                    "🐱 Si le chat est sur ton écran avec la lecture d'écran : touche-le → « Arnaque ? ».\n\n" +
+                    "📩 Un mail ou un texte : sélectionne-le → ⋮ → « Vérifier avec PocketCat ».\n\n" +
+                    "Les liens ne sont jamais ouverts : seule leur adresse est analysée."
             )
             .setPositiveButton("Compris", null)
             .show()

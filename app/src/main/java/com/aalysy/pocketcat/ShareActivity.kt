@@ -39,6 +39,7 @@ class ShareActivity : Activity() {
     private lateinit var catCollar: ImageView
     private var sharedText = ""
     private var sharedImage: String? = null
+    private var sharedBitmap: Bitmap? = null
     private var copyText = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +49,25 @@ class ShareActivity : Activity() {
         setContentView(buildUi())
 
         readIntent(intent)
-        if (sharedText.isBlank() && sharedImage == null) showInput() else analyze()
+        val bmp = sharedBitmap
+        when {
+            bmp != null -> {
+                setCat("inspect", CatView.MOOD_THINKING)
+                val reading = addText("📖 Je lis la capture…", 14f, color = "#6B7280")
+                worker.execute {
+                    val ocr = runCatching { Ocr.read(bmp) }.getOrDefault("")
+                    bmp.recycle(); sharedBitmap = null
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        content.removeView(reading)
+                        sharedText = listOf(sharedText, ocr).filter { it.isNotBlank() }.joinToString("\n").take(4000)
+                        analyze()
+                    }
+                }
+            }
+            sharedText.isBlank() && sharedImage == null -> showInput()
+            else -> analyze()
+        }
     }
 
     private fun analyze() {
@@ -65,7 +84,11 @@ class ShareActivity : Activity() {
 
     private fun showInput() {
         setCat("present", CatView.MOOD_CALM)
-        addText("Colle le SMS, le mail, le message ou le lien qui te paraît bizarre :", 15f)
+        addText("📸 Le plus sûr, sans toucher au message :", 15f, bold = true)
+        addText("1. Ouvre le message suspect.\n2. Fais une capture d'écran (bouton marche + volume bas).\n" +
+            "3. Partager → « Vérifier avec PocketCat ».\n\nOu, si le chat est lancé avec la lecture d'écran : touche-le → « Arnaque ? ».", 14f)
+        addText("Pour un mail ou un texte sans lien, tu peux aussi le coller ici :", 13.5f, color = "#6B7280")
+            .apply { setPadding(0, dp(12), 0, 0) }
         val field = EditText(this).apply {
             hint = "Ex. : « Votre colis est bloqué, payez 1,99 € ici : … »"
             minLines = 4
@@ -118,24 +141,29 @@ class ShareActivity : Activity() {
                 if (i.type?.startsWith("image/") == true) {
                     val uri: Uri? = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                     else @Suppress("DEPRECATION") i.getParcelableExtra(Intent.EXTRA_STREAM)
-                    sharedImage = uri?.let { runCatching { loadJpegBase64(it) }.getOrNull() }
+                    sharedBitmap = uri?.let { runCatching { loadBitmap(it) }.getOrNull() }
+                    sharedImage = sharedBitmap?.let { toJpegBase64(it) }
                 }
             }
         }
         sharedText = sharedText.take(4000)
     }
 
-    private fun loadJpegBase64(uri: Uri, maxSide: Int = 1280): String? {
+    private fun loadBitmap(uri: Uri, maxSide: Int = 2000): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
-        val bmp = contentResolver.openInputStream(uri)?.use {
+        return contentResolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-        } ?: return null
+        }
+    }
+
+    private fun toJpegBase64(bmp: Bitmap, maxSide: Int = 1280): String {
         val scale = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
         val out = if (scale < 1f) Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true) else bmp
         val bytes = ByteArrayOutputStream().use { os -> out.compress(Bitmap.CompressFormat.JPEG, 80, os); os.toByteArray() }
+        if (out !== bmp) out.recycle()
         return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
