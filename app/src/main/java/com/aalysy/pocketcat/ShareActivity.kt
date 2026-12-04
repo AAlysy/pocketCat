@@ -16,6 +16,7 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -47,14 +48,57 @@ class ShareActivity : Activity() {
         setContentView(buildUi())
 
         readIntent(intent)
-        if (sharedText.isBlank() && sharedImage == null) {
-            addText("Je n'ai rien reçu à vérifier 🙀 Partage un message, un lien ou une capture d'écran.", 15f)
-            return
-        }
+        if (sharedText.isBlank() && sharedImage == null) showInput() else analyze()
+    }
+
+    private fun analyze() {
         runLocal()
         if (prefs.hasKey()) runAi() else addHint(
             "Pour une vérification plus poussée (recherche web), ajoute une clé API dans PocketCat > Réglages."
         )
+    }
+
+    // ------------------------------------------------------------------ saisie (ouvert depuis le chat ou l'accueil)
+
+    private var input: EditText? = null
+    private var clipboardTried = false
+
+    private fun showInput() {
+        setCat("present", CatView.MOOD_CALM)
+        addText("Colle le SMS, le mail, le message ou le lien qui te paraît bizarre :", 15f)
+        val field = EditText(this).apply {
+            hint = "Ex. : « Votre colis est bloqué, payez 1,99 € ici : … »"
+            minLines = 4
+            gravity = Gravity.TOP
+            textSize = 15f
+            setTextColor(Color.parseColor("#1F2937"))
+            background = rounded(Color.parseColor("#F5F5F5"), 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        content.addView(field, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        input = field
+        val go = chip("🔍 Vérifier", Color.parseColor("#7C3AED"), Color.WHITE) {
+            val t = field.text.toString().trim()
+            if (t.isEmpty()) { field.error = "Colle d'abord un message"; return@chip }
+            sharedText = t.take(4000)
+            input = null
+            content.removeAllViews()
+            analyze()
+        }
+        content.addView(go, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+    }
+
+    /** Android 10+ : le presse-papier n'est lisible qu'une fois la fenêtre au premier plan. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        val field = input ?: return
+        if (!hasFocus || clipboardTried || field.text.isNotEmpty()) return
+        clipboardTried = true
+        runCatching {
+            val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+            val t = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (!t.isNullOrBlank()) { field.setText(t.take(4000)); field.setSelection(field.text.length) }
+        }
     }
 
     override fun onDestroy() {

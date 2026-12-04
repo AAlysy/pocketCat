@@ -960,6 +960,10 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             })
         }
         root.addView(quick)
+        root.addView(c.chip("📋 Vérifier un message ou un lien", Color.parseColor("#7C3AED"), Color.WHITE) {
+            removePanel()
+            startActivity(Intent(this, ShareActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(8) })
 
         val inputRow = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
         val input = EditText(c).apply {

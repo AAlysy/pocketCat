@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
-import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -377,36 +376,8 @@ class MainActivity : Activity() {
     private fun onSecondaryButton() = launch(withScreen = CatService.isRunning)
 
     private fun showCheckDialog() {
-        val input = EditText(this).apply {
-            hint = "Colle ici le SMS, le mail ou le lien…"
-            minLines = 4
-            gravity = Gravity.TOP
-            setTextColor(INK)
-            background = rounded(Color.parseColor("#F5F5F5"), 14)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        // pré-rempli avec le presse-papier (autorisé : l'appli est au premier plan)
-        runCatching {
-            val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
-            val t = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
-            if (!t.isNullOrBlank()) input.setText(t)
-        }
-        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
-        AlertDialog.Builder(this)
-            .setTitle("Vérifier avec ${prefs.catName}")
-            .setView(box)
-            .setPositiveButton("Vérifier") { _, _ ->
-                val t = input.text.toString().trim()
-                if (t.isNotEmpty()) {
-                    save()
-                    startActivity(
-                        Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_SEND)
-                            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, t)
-                    )
-                }
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
+        save()
+        startActivity(Intent(this, ShareActivity::class.java))
     }
 
     private fun showShareHelp() {
