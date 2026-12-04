@@ -2,42 +2,66 @@ package com.aalysy.pocketcat
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.NotificationManager
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.PorterDuff
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
-/** Écran de réglages et de lancement. Construit en code : pas de dépendance AndroidX. */
+/**
+ * Écran d'accueil : le chat, son état, une grande action, les vérifications rapides,
+ * une checklist qui ne montre que ce qui reste à faire, et les réglages repliés.
+ * Construit en code : pas de dépendance AndroidX.
+ */
 class MainActivity : Activity() {
 
     private lateinit var prefs: Prefs
-    private lateinit var overlayStatus: TextView
-    private lateinit var notifStatus: TextView
-    private lateinit var listenerStatus: TextView
+    private val main = Handler(Looper.getMainLooper())
+
+    // héros
+    private lateinit var heroCatBody: ImageView
+    private lateinit var heroCatCollar: ImageView
+    private lateinit var heroTitle: TextView
+    private lateinit var heroSubtitle: TextView
+    private lateinit var heroDot: View
+    private lateinit var mainButton: TextView
+    private lateinit var secondaryButton: TextView
+
+    // checklist
+    private lateinit var checklistCard: LinearLayout
+    private lateinit var checklistItems: LinearLayout
+    private lateinit var checklistTitle: TextView
+
+    // réglages
     private lateinit var keyAnthropic: EditText
     private lateinit var keyMistral: EditText
     private lateinit var modelAnthropic: EditText
@@ -45,26 +69,31 @@ class MainActivity : Activity() {
     private lateinit var webSearch: CheckBox
     private lateinit var name: EditText
     private lateinit var alerts: CheckBox
-    private lateinit var providerGroup: RadioGroup
-    private lateinit var preview: ImageView
+    private lateinit var claudeBox: LinearLayout
+    private lateinit var mistralBox: LinearLayout
+    private val providerChips = mutableMapOf<String, TextView>()
+    private val skinViews = mutableMapOf<String, FrameLayout>()
+    private var provider = Prefs.PROVIDER_ANTHROPIC
     private var skin = "grey"
-    private val watcherComponent by lazy { ComponentName(packageName, "com.aalysy.pocketcat.MessageWatcher") }
-    private val hasWatcher by lazy {
-        runCatching { packageManager.getServiceInfo(watcherComponent, 0) }.isSuccess
-    }
     private var size = 96
+
+    private val watcherComponent by lazy { ComponentName(packageName, "com.aalysy.pocketcat.MessageWatcher") }
+    private val hasWatcher by lazy { runCatching { packageManager.getServiceInfo(watcherComponent, 0) }.isSuccess }
+    private val isXiaomi get() = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         skin = prefs.skin
         size = prefs.size
+        provider = prefs.provider
         setContentView(buildUi())
+        lightSystemBars()
     }
 
     override fun onResume() {
         super.onResume()
-        refreshStatus()
+        refresh()
     }
 
     override fun onPause() {
@@ -72,148 +101,332 @@ class MainActivity : Activity() {
         save()
     }
 
-    // ------------------------------------------------------------------ UI
+    // ================================================================== UI
 
     private fun buildUi(): View {
-        val root = LinearLayout(this).apply {
+        val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(28), dp(20), dp(40))
-            setBackgroundColor(Color.parseColor("#FAF5FF"))
+            setPadding(dp(16), dp(8), dp(16), dp(32))
         }
+        column.addView(hero())
+        column.addView(quickActions())
+        column.addView(checklist())
+        column.addView(brainSettings())
+        column.addView(catSettings())
+        if (hasWatcher) column.addView(alertSettings())
+        column.addView(text(
+            "🔒 Ton écran et tes messages ne sont envoyés à l'IA que quand tu poses une question. " +
+                "Les vérifications rapides se font sur ton téléphone. Les liens ne sont jamais ouverts.",
+            12f, color = MUTED
+        ).apply { setPadding(dp(6), dp(18), dp(6), 0); gravity = Gravity.CENTER })
 
-        preview = ImageView(this).apply { adjustViewBounds = true }
-        root.addView(preview, LinearLayout.LayoutParams(dp(120), dp(124)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        updatePreview()
-        root.addView(text("PocketCat", 26f, bold = true, color = "#3B0764").apply { gravity = Gravity.CENTER })
-        root.addView(text("Un chat sur ton écran à qui tu demandes « c'est quoi ? », « c'est vrai ? », « c'est une arnaque ? »",
-            14f, color = "#6B7280").apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, dp(12)) })
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#EDE4FF"), Color.parseColor("#FAF7FF"), Color.parseColor("#FFFFFF"))
+            )
+            addView(column)
+        }
+        // Android 15+ dessine sous les barres système : on respecte leurs marges
+        scroll.setOnApplyWindowInsetsListener { v, insets ->
+            val (top, bottom) = if (Build.VERSION.SDK_INT >= 30) {
+                val i = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                i.top to i.bottom
+            } else {
+                @Suppress("DEPRECATION") (insets.systemWindowInsetTop to insets.systemWindowInsetBottom)
+            }
+            v.setPadding(0, top, 0, bottom)
+            insets
+        }
+        return scroll
+    }
 
-        // --- lancement
-        root.addView(button("▶  Lancer le chat (avec lecture d'écran)", "#7C3AED") { launch(withScreen = true) })
-        root.addView(button("Lancer sans lecture d'écran", "#A78BFA") { launch(withScreen = false) })
-        root.addView(button("Ranger le chat", "#9CA3AF") {
-            startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_STOP))
-        })
-        root.addView(text("L'écran n'est envoyé à l'IA que quand tu poses une question, jamais en continu. " +
-            "Android affiche un indicateur de partage d'écran tant que le chat peut regarder.", 12f, color = "#6B7280")
-            .apply { setPadding(0, dp(6), 0, 0) })
+    /** Le chat, son état et LA grande action. */
+    private fun hero(): View {
+        val card = card().apply { gravity = Gravity.CENTER_HORIZONTAL; setPadding(dp(20), dp(18), dp(20), dp(20)) }
+        val catBox = FrameLayout(this)
+        heroCatBody = ImageView(this).apply { adjustViewBounds = true }
+        heroCatCollar = ImageView(this).apply { adjustViewBounds = true }
+        catBox.addView(heroCatBody, FrameLayout.LayoutParams(dp(132), dp(136)))
+        catBox.addView(heroCatCollar, FrameLayout.LayoutParams(dp(132), dp(136)))
+        card.addView(catBox, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
-        // --- autorisations
-        root.addView(section("1. Autorisations"))
-        overlayStatus = text("", 14f)
-        root.addView(overlayStatus)
-        root.addView(button("Autoriser l'affichage par-dessus les apps", "#6D28D9") {
-            openOverlaySettings()
-        })
-        if (isXiaomi) root.addView(text("Xiaomi / Redmi / POCO : dans la page qui s'ouvre, active aussi " +
-            "« Afficher les fenêtres pop-up en arrière-plan ». Puis Paramètres > Applis > PocketCat > Économiseur de batterie " +
-            "> « Aucune restriction », sinon le système range le chat.", 13f, color = "#B45309").apply { setPadding(0, dp(4), 0, dp(4)) })
-        notifStatus = text("", 14f)
-        root.addView(notifStatus)
-        if (Build.VERSION.SDK_INT >= 33) root.addView(button("Autoriser les notifications", "#6D28D9") {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
-        })
+        val statusRow = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0) }
+        heroDot = View(this)
+        statusRow.addView(heroDot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { marginEnd = dp(8) })
+        heroTitle = text("", 22f, bold = true, color = INK)
+        statusRow.addView(heroTitle)
+        card.addView(statusRow)
+        heroSubtitle = text("", 14f, color = MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(4), dp(8), dp(14)) }
+        card.addView(heroSubtitle)
 
-        // --- IA
-        root.addView(section("2. Cerveau (IA)"))
-        providerGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val rClaude = RadioButton(this).apply { id = View.generateViewId(); text = "Claude (recommandé)" }
-        val rMistral = RadioButton(this).apply { id = View.generateViewId(); text = "Mistral" }
-        providerGroup.addView(rClaude); providerGroup.addView(rMistral)
-        providerGroup.check(if (prefs.provider == Prefs.PROVIDER_MISTRAL) rMistral.id else rClaude.id)
-        providerGroup.tag = rMistral.id
-        root.addView(providerGroup)
+        mainButton = bigButton("") { onMainButton() }
+        card.addView(mainButton, LinearLayout.LayoutParams(-1, dp(54)))
+        secondaryButton = flatButton("") { onSecondaryButton() }
+        card.addView(secondaryButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
+        return card
+    }
 
-        root.addView(label("Clé API Anthropic (console.anthropic.com)"))
-        keyAnthropic = field(prefs.anthropicKey, secret = true)
-        root.addView(keyAnthropic)
-        root.addView(label("Modèle Claude"))
+    private fun quickActions(): View {
+        val row = LinearLayout(this).apply { setPadding(0, dp(12), 0, 0) }
+        row.addView(actionTile("🔍", "Vérifier un message", "SMS, lien, mail…") { showCheckDialog() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        row.addView(actionTile("📤", "Depuis une appli", "Partager → PocketCat") { showShareHelp() },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(6) })
+        return row
+    }
+
+    private fun checklist(): View {
+        checklistCard = card()
+        checklistTitle = text("", 16f, bold = true, color = INK)
+        checklistCard.addView(checklistTitle)
+        checklistItems = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        checklistCard.addView(checklistItems)
+        return wrap(checklistCard)
+    }
+
+    private fun brainSettings(): View {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val seg = LinearLayout(this).apply { background = rounded(Color.parseColor("#F3EEFF"), 14); setPadding(dp(4), dp(4), dp(4), dp(4)) }
+        listOf(Prefs.PROVIDER_ANTHROPIC to "Claude · recommandé", Prefs.PROVIDER_MISTRAL to "Mistral").forEach { (id, label) ->
+            val c = text(label, 14f, bold = true).apply {
+                gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9))
+                setOnClickListener { provider = id; renderProvider() }
+            }
+            providerChips[id] = c
+            seg.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        body.addView(seg)
+
+        claudeBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        claudeBox.addView(label("Clé API Anthropic (console.anthropic.com)"))
+        keyAnthropic = field(prefs.anthropicKey, secret = true, hint = "sk-ant-…")
+        claudeBox.addView(keyAnthropic)
+        claudeBox.addView(label("Modèle"))
         modelAnthropic = field(prefs.anthropicModel)
-        root.addView(modelAnthropic)
-        webSearch = CheckBox(this).apply {
-            text = "Recherche web pour vérifier les infos (recommandé)"
-            isChecked = prefs.webSearch
-        }
-        root.addView(webSearch)
+        claudeBox.addView(modelAnthropic)
+        webSearch = CheckBox(this).apply { text = "Recherche web pour vérifier les infos"; isChecked = prefs.webSearch; setTextColor(INK) }
+        claudeBox.addView(webSearch)
+        body.addView(claudeBox)
 
-        root.addView(label("Clé API Mistral (console.mistral.ai)"))
+        mistralBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        mistralBox.addView(label("Clé API Mistral (console.mistral.ai)"))
         keyMistral = field(prefs.mistralKey, secret = true)
-        root.addView(keyMistral)
-        root.addView(label("Modèle Mistral (avec vision)"))
+        mistralBox.addView(keyMistral)
+        mistralBox.addView(label("Modèle (avec vision)"))
         modelMistral = field(prefs.mistralModel)
-        root.addView(modelMistral)
-        root.addView(text("Avec Mistral, pas de recherche web : le chat dira « incertain » pour les actus récentes.",
-            12f, color = "#6B7280"))
+        mistralBox.addView(modelMistral)
+        mistralBox.addView(text("Sans recherche web : le chat dira « incertain » pour les actus récentes.", 12f, color = MUTED))
+        body.addView(mistralBox)
+        renderProvider()
+        return section("🧠", "Cerveau (IA)", body, expanded = !prefs.hasKey())
+    }
 
-        // --- chat
-        root.addView(section("3. Ton chat"))
-        root.addView(label("Nom"))
+    private fun catSettings(): View {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(label("Nom"))
         name = field(prefs.catName)
-        root.addView(name)
-        root.addView(label("Pelage"))
-        val skins = LinearLayout(this)
+        body.addView(name)
+        body.addView(label("Pelage"))
+        val skins = LinearLayout(this).apply { setPadding(0, dp(4), 0, 0) }
         Prefs.SKINS.forEach { s ->
-            skins.addView(chip(labelFor(s)) {
-                skin = s; updatePreview()
-            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+            val box = FrameLayout(this).apply {
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                setOnClickListener { skin = s; renderSkins(); renderHeroCat() }
+            }
+            val img = ImageView(this).apply { adjustViewBounds = true }
+            runCatching { assets.open("sprites/$s/sit.png").use { img.setImageBitmap(BitmapFactory.decodeStream(it)) } }
+            box.addView(img, FrameLayout.LayoutParams(-1, dp(52)))
+            skinViews[s] = box
+            skins.addView(box, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         }
-        root.addView(skins)
-        root.addView(label("Taille"))
-        root.addView(SeekBar(this).apply {
+        body.addView(skins)
+        renderSkins()
+
+        val sizeLabel = label("")
+        fun showSize() { sizeLabel.text = "Taille : ${if (size < 85) "petit" else if (size < 120) "moyen" else "grand"}" }
+        showSize()
+        body.addView(sizeLabel)
+        body.addView(SeekBar(this).apply {
             max = 160 - 64
             progress = size - 64
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { size = 64 + p }
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { size = 64 + p; showSize() }
                 override fun onStartTrackingTouch(sb: SeekBar) = Unit
-                override fun onStopTrackingTouch(sb: SeekBar) = Unit
+                override fun onStopTrackingTouch(sb: SeekBar) = applyLive()
             })
         })
+        if (prefs.bestScore > 0 || prefs.bestDodges > 0) body.addView(text(
+            "🏆 Records : attrape-moi ${prefs.bestScore} · souris ${prefs.bestDodges} esquives", 13f, color = MUTED
+        ).apply { setPadding(0, dp(8), 0, 0) })
+        return section("🐱", "Mon chat", body, expanded = false)
+    }
 
-        // --- messages (édition « complète » seulement)
-        alerts = CheckBox(this).apply { text = "Réagir aux messages reçus"; isChecked = prefs.messageAlerts }
-        listenerStatus = text("", 14f)
-        if (hasWatcher) {
-        root.addView(section("4. Alertes messages (optionnel)"))
-        root.addView(text("Le chat saute quand tu reçois un SMS ou un message, et te prévient si ça ressemble à une arnaque. " +
-            "L'analyse de base se fait sur le téléphone ; rien n'est envoyé à l'IA sans ton accord.", 13f, color = "#4B5563"))
-        root.addView(alerts)
-        root.addView(listenerStatus)
-        root.addView(button("Autoriser l'accès aux notifications", "#6D28D9") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        })
+    private fun alertSettings(): View {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(text(
+            "Le chat saute quand un SMS ou un message arrive et te prévient si ça ressemble à une arnaque. " +
+                "L'analyse se fait sur le téléphone ; rien n'est envoyé à l'IA sans ton accord.", 13f, color = MUTED
+        ))
+        alerts = CheckBox(this).apply { text = "Réagir aux messages reçus"; isChecked = prefs.messageAlerts; setTextColor(INK) }
+        body.addView(alerts)
+        return section("📩", "Alertes messages", body, expanded = false)
+    }
+
+    // ================================================================== état
+
+    private fun refresh() {
+        val running = CatService.isRunning
+        renderHeroCat()
+        heroTitle.text = if (running) "${prefs.catName} veille sur toi" else "${prefs.catName} fait la sieste"
+        heroDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(if (running) Color.parseColor("#22C55E") else Color.parseColor("#CBD5E1"))
         }
-
-        root.addView(button("Enregistrer", "#16A34A") {
-            save()
-            if (CatService.isRunning) startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_RELOAD))
-            Toast.makeText(this, "Enregistré ✔", Toast.LENGTH_SHORT).show()
-        })
-
-        return ScrollView(this).apply { addView(root) }
+        heroSubtitle.text = if (running) "Touche le chat sur ton écran pour lui demander « c'est vrai ? », « c'est une arnaque ? »"
+        else "Réveille-le : il se pose sur ton écran et vérifie ce que tu vois, les messages et les liens."
+        mainButton.text = if (running) "Ranger ${prefs.catName}" else "▶  Réveiller ${prefs.catName}"
+        mainButton.background = rounded(if (running) Color.parseColor("#64748B") else ACCENT, 18)
+        secondaryButton.text = if (running) "Relancer avec la lecture d'écran" else "Sans lecture d'écran"
+        renderChecklist()
     }
 
-    private fun labelFor(s: String) = when (s) {
-        "grey" -> "Gris"; "black" -> "Noir"; "orange" -> "Roux"; "white" -> "Blanc"; "red" -> "Rouge"; else -> s
+    private fun renderHeroCat() {
+        val running = CatService.isRunning
+        val frame = if (running) "happy" else "sleep"
+        runCatching { assets.open("sprites/$skin/$frame.png").use { heroCatBody.setImageBitmap(BitmapFactory.decodeStream(it)) } }
+        runCatching {
+            assets.open("sprites/$skin/${frame}_collar.png").use { heroCatCollar.setImageBitmap(BitmapFactory.decodeStream(it)) }
+            heroCatCollar.setColorFilter(if (running) CatView.MOOD_HAPPY else CatView.MOOD_CALM, PorterDuff.Mode.SRC_IN)
+        }
     }
 
-    private fun updatePreview() {
-        runCatching { assets.open("sprites/$skin/happy.png").use { preview.setImageBitmap(BitmapFactory.decodeStream(it)) } }
-    }
+    private class Todo(val title: String, val detail: String, val action: String, val tip: Boolean = false, val onClick: () -> Unit)
 
-    private fun refreshStatus() {
+    private fun renderChecklist() {
         val overlay = Settings.canDrawOverlays(this)
-        overlayStatus.text = if (overlay) "✅ Affichage par-dessus les apps autorisé" else "❌ Affichage par-dessus les apps : à autoriser"
         val notif = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        notifStatus.text = if (notif) "✅ Notifications autorisées" else "⚠️ Notifications : recommandé (sinon l'indicateur du chat est masqué)"
-        val nm = getSystemService(NotificationManager::class.java)
-        val listener = hasWatcher && nm.isNotificationListenerAccessGranted(watcherComponent)
-        listenerStatus.text = if (listener) "✅ Accès aux notifications accordé" else "➖ Accès aux notifications non accordé"
+        val key = prefs.hasKey()
+        val listener = hasWatcher && getSystemService(NotificationManager::class.java)
+            .isNotificationListenerAccessGranted(watcherComponent)
+
+        val todos = mutableListOf<Todo>()
+        if (!overlay) todos += Todo(
+            "Laisser ${prefs.catName} se poser sur l'écran", if (isXiaomi)
+                "Active « Superposition » et « Fenêtres pop-up en arrière-plan »." else "Autorisation « Affichage par-dessus les autres applis ».",
+            "Autoriser"
+        ) { openOverlaySettings() }
+        if (!key) todos += Todo("Donner un cerveau à ${prefs.catName}", "Colle une clé API Claude ou Mistral dans « Cerveau (IA) ».", "Où ?") {
+            Toast.makeText(this, "Section « Cerveau (IA) » plus bas 👇", Toast.LENGTH_SHORT).show()
+        }
+        if (!notif) todos += Todo("Notifications", "Pour voir quand le chat est actif.", "Autoriser") {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+        }
+        if (hasWatcher && !listener) todos += Todo("Alertes SMS anti-arnaque", "Accès aux notifications.", "Autoriser") {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+        if (isXiaomi && overlay) todos += Todo(
+            "Conseil Xiaomi", "Batterie > « Aucune restriction » pour PocketCat, sinon le système range le chat.", "Réglages", tip = true
+        ) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+
+        val blocking = todos.count { !it.tip }
+        checklistCard.visibility = if (todos.isEmpty()) View.GONE else View.VISIBLE
+        checklistTitle.text = if (blocking == 0) "✨ Tout est prêt"
+        else "Encore $blocking étape${if (blocking > 1) "s" else ""} avant que ${prefs.catName} soit prêt"
+        checklistItems.removeAllViews()
+        todos.forEach { t ->
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
+            val txt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            txt.addView(text(t.title, 15f, bold = true, color = INK))
+            txt.addView(text(t.detail, 13f, color = MUTED))
+            row.addView(txt, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(chip(t.action, Color.parseColor("#EDE4FF"), ACCENT_DARK) { t.onClick() },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+            checklistItems.addView(row)
+        }
     }
+
+    private fun renderProvider() {
+        providerChips.forEach { (id, v) ->
+            val on = id == provider
+            v.background = if (on) rounded(Color.WHITE, 11) else null
+            v.elevation = if (on) dp(1).toFloat() else 0f
+            v.setTextColor(if (on) ACCENT_DARK else MUTED)
+        }
+        claudeBox.visibility = if (provider == Prefs.PROVIDER_ANTHROPIC) View.VISIBLE else View.GONE
+        mistralBox.visibility = if (provider == Prefs.PROVIDER_MISTRAL) View.VISIBLE else View.GONE
+    }
+
+    private fun renderSkins() {
+        skinViews.forEach { (s, v) ->
+            v.background = if (s == skin) rounded(Color.parseColor("#F3EEFF"), 14, ACCENT) else rounded(Color.TRANSPARENT, 14)
+        }
+    }
+
+    // ================================================================== actions
+
+    private fun onMainButton() {
+        if (CatService.isRunning) {
+            startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_STOP))
+            main.postDelayed({ refresh() }, 400)
+        } else launch(withScreen = true)
+    }
+
+    private fun onSecondaryButton() = launch(withScreen = CatService.isRunning)
+
+    private fun showCheckDialog() {
+        val input = EditText(this).apply {
+            hint = "Colle ici le SMS, le mail ou le lien…"
+            minLines = 4
+            gravity = Gravity.TOP
+            setTextColor(INK)
+            background = rounded(Color.parseColor("#F5F5F5"), 14)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        // pré-rempli avec le presse-papier (autorisé : l'appli est au premier plan)
+        runCatching {
+            val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+            val t = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (!t.isNullOrBlank()) input.setText(t)
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle("Vérifier avec ${prefs.catName}")
+            .setView(box)
+            .setPositiveButton("Vérifier") { _, _ ->
+                val t = input.text.toString().trim()
+                if (t.isNotEmpty()) {
+                    save()
+                    startActivity(
+                        Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_SEND)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, t)
+                    )
+                }
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun showShareHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("Vérifier depuis n'importe quelle appli")
+            .setMessage(
+                "• Un SMS, un mail ou un message WhatsApp : appui long → Partager → « Vérifier avec PocketCat ».\n\n" +
+                    "• Un texte : sélectionne-le → ⋮ → « Vérifier avec PocketCat ».\n\n" +
+                    "• Une publication ou une pub : fais une capture d'écran → Partager → « Vérifier avec PocketCat ».\n\n" +
+                    "${prefs.catName} répond tout de suite, puis vérifie sur le web si une clé IA est configurée."
+            )
+            .setPositiveButton("Compris", null)
+            .show()
+    }
+
+    // ================================================================== sauvegarde et lancement
 
     private fun save() {
         if (!::name.isInitialized) return
-        prefs.provider = if (providerGroup.checkedRadioButtonId == providerGroup.tag as Int) Prefs.PROVIDER_MISTRAL else Prefs.PROVIDER_ANTHROPIC
+        prefs.provider = provider
         prefs.anthropicKey = keyAnthropic.text.toString()
         prefs.anthropicModel = modelAnthropic.text.toString()
         prefs.mistralKey = keyMistral.text.toString()
@@ -222,19 +435,23 @@ class MainActivity : Activity() {
         prefs.catName = name.text.toString()
         prefs.skin = skin
         prefs.size = size
-        prefs.messageAlerts = alerts.isChecked
+        if (::alerts.isInitialized) prefs.messageAlerts = alerts.isChecked
     }
 
-    // ------------------------------------------------------------------ lancement
+    /** Applique pelage / taille au chat déjà lancé. */
+    private fun applyLive() {
+        save()
+        if (CatService.isRunning) startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_RELOAD))
+    }
 
     private fun launch(withScreen: Boolean) {
         save()
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Autorise d'abord l'affichage par-dessus les apps", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Autorise d'abord l'affichage par-dessus les applis", Toast.LENGTH_LONG).show()
             openOverlaySettings()
             return
         }
-        if (!prefs.hasKey()) Toast.makeText(this, "Pense à mettre une clé API pour que le chat puisse répondre", Toast.LENGTH_LONG).show()
+        if (!prefs.hasKey()) Toast.makeText(this, "Pense à donner une clé IA au chat pour qu'il puisse répondre", Toast.LENGTH_LONG).show()
         if (CatService.isRunning) startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_RELOAD))
         if (!withScreen) { startCat(0, null); return }
 
@@ -265,36 +482,6 @@ class MainActivity : Activity() {
         moveTaskToBack(true)   // on laisse la place au chat
     }
 
-    // ------------------------------------------------------------------ helpers UI
-
-    private fun text(s: String, size: Float, bold: Boolean = false, color: String = "#1F2937") = TextView(this).apply {
-        text = s; textSize = size; setTextColor(Color.parseColor(color))
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-        setPadding(0, dp(2), 0, dp(2))
-    }
-
-    private fun section(s: String) = text(s, 18f, bold = true, color = "#3B0764").apply { setPadding(0, dp(22), 0, dp(6)) }
-    private fun label(s: String) = text(s, 13f, color = "#4B5563").apply { setPadding(0, dp(8), 0, 0) }
-
-    private fun field(value: String, secret: Boolean = false) = EditText(this).apply {
-        setText(value)
-        setSingleLine(true)
-        inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-    }
-
-    private fun button(label: String, color: String, onClick: () -> Unit) = Button(this).apply {
-        text = label
-        isAllCaps = false
-        setTextColor(Color.WHITE)
-        background = rounded(Color.parseColor(color), 14)
-        setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) }
-    }
-
-    private val isXiaomi get() = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
-
     /** Sur Xiaomi, l'écran standard ouvre la liste de toutes les applis : on vise directement la page de PocketCat. */
     private fun openOverlaySettings() {
         if (isXiaomi) {
@@ -307,5 +494,101 @@ class MainActivity : Activity() {
             .onFailure { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
     }
 
-    companion object { private const val REQ_CAPTURE = 7 }
+    private fun lightSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(flags, flags)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+    }
+
+    // ================================================================== briques UI
+
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(18), dp(16), dp(18), dp(16))
+        background = rounded(Color.WHITE, 24)
+        elevation = dp(2).toFloat()
+    }
+
+    private fun wrap(v: View) = FrameLayout(this).apply {
+        setPadding(0, dp(12), 0, 0)
+        clipToPadding = false
+        addView(v)
+    }
+
+    /** Carte repliable. */
+    private fun section(icon: String, title: String, body: LinearLayout, expanded: Boolean): View {
+        val c = card()
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(text(icon, 18f).apply { setPadding(0, 0, dp(10), 0) })
+        head.addView(text(title, 16f, bold = true, color = INK), LinearLayout.LayoutParams(0, -2, 1f))
+        val arrow = text(if (expanded) "▾" else "▸", 18f, color = MUTED)
+        head.addView(arrow)
+        body.visibility = if (expanded) View.VISIBLE else View.GONE
+        body.setPadding(0, dp(10), 0, 0)
+        head.setOnClickListener {
+            val show = body.visibility != View.VISIBLE
+            body.visibility = if (show) View.VISIBLE else View.GONE
+            arrow.text = if (show) "▾" else "▸"
+        }
+        c.addView(head)
+        c.addView(body)
+        return wrap(c)
+    }
+
+    private fun actionTile(icon: String, title: String, sub: String, onClick: () -> Unit) = card().apply {
+        setPadding(dp(14), dp(14), dp(14), dp(14))
+        isClickable = true
+        setOnClickListener { onClick() }
+        addView(text(icon, 24f))
+        addView(text(title, 15f, bold = true, color = INK).apply { setPadding(0, dp(6), 0, 0) })
+        addView(text(sub, 12.5f, color = MUTED))
+    }
+
+    private fun bigButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+        gravity = Gravity.CENTER
+        background = rounded(ACCENT, 18)
+        elevation = dp(3).toFloat()
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun flatButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 14.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(ACCENT_DARK)
+        gravity = Gravity.CENTER
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private fun text(s: String, size: Float, bold: Boolean = false, color: Int = INK) = TextView(this).apply {
+        text = s; textSize = size; setTextColor(color); setLineSpacing(0f, 1.1f)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+    }
+
+    private fun label(s: String) = text(s, 13f, color = MUTED).apply { setPadding(dp(2), dp(12), 0, dp(4)) }
+
+    private fun field(value: String, secret: Boolean = false, hint: String? = null) = EditText(this).apply {
+        setText(value)
+        setSingleLine(true)
+        textSize = 15f
+        setTextColor(INK)
+        if (hint != null) this.hint = hint
+        background = rounded(Color.parseColor("#F6F4FA"), 14)
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+    }
+
+    companion object {
+        private const val REQ_CAPTURE = 7
+        private val ACCENT = Color.parseColor("#7C3AED")
+        private val ACCENT_DARK = Color.parseColor("#5B21B6")
+        private val INK = Color.parseColor("#1E1B2E")
+        private val MUTED = Color.parseColor("#6B6880")
+    }
 }
