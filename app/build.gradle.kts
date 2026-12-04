@@ -60,7 +60,8 @@ kotlin {
 }
 
 dependencies {
-    // Reconnaissance de texte SUR le téléphone (modèle embarqué, aucun envoi réseau) :
-    // le chat lit l'écran ou une capture sans qu'on ait à toucher le message suspect.
-    implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Reconnaissance de texte SUR le téléphone (aucun envoi réseau du texte) : le chat lit l'écran
+    // ou une capture sans qu'on ait à toucher le message suspect. Version « Google Play services » :
+    // le modèle est téléchargé une fois par le téléphone au lieu d'alourdir l'APK de ~55 Mo.
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
 }
