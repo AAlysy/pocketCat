@@ -10,8 +10,8 @@ object World {
     /** Le dragon est à l'écran, là, maintenant. */
     val visible get() = scene != null
 
-    /** Posés par CatService tant qu'il tourne. */
-    var onTap: (() -> Unit)? = null
+    /** Posés par CatService tant qu'il tourne. onTap rend false s'il lui manque le micro. */
+    var onTap: (() -> Boolean)? = null
     var onDoubleTap: (() -> Unit)? = null
 
     val headX get() = scene?.headX ?: 0f

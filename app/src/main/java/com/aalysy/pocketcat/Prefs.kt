@@ -53,6 +53,15 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("wake_word", false)
         set(v) = sp.edit().putBoolean("wake_word", v).apply()
 
+    /** Dragon : décalage vertical (unités du décor, + = plus bas) et taille en %. */
+    var dragonHeight: Int
+        get() = sp.getInt("dragon_height", 0)
+        set(v) = sp.edit().putInt("dragon_height", v.coerceIn(-80, 60)).apply()
+
+    var dragonSize: Int
+        get() = sp.getInt("dragon_size", 100)
+        set(v) = sp.edit().putInt("dragon_size", v.coerceIn(65, 125)).apply()
+
     var bestScore: Int
         get() = sp.getInt("best_score", 0)
         set(v) = sp.edit().putInt("best_score", v).apply()

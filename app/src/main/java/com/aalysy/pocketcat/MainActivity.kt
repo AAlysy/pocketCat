@@ -88,19 +88,6 @@ class MainActivity : Activity() {
         provider = prefs.provider
         setContentView(buildUi())
         lightSystemBars()
-        wakeFromDragon(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        wakeFromDragon(intent)
-    }
-
-    /** Réveil demandé en touchant le dragon : on lance Pixel et on rend tout de suite l'écran d'accueil. */
-    private fun wakeFromDragon(i: Intent?) {
-        if (i?.action != DragonWallpaper.ACTION_WAKE) return
-        i.action = null
-        if (CatService.isRunning) moveTaskToBack(true) else launch(withScreen = false)
     }
 
     override fun onResume() {
@@ -201,6 +188,26 @@ class MainActivity : Activity() {
         return wrap(row)
     }
 
+    private lateinit var dragonSliders: LinearLayout
+
+    /** Vers la droite : plus bas, ou plus grand. Visible en revenant à l'écran d'accueil. */
+    private fun slider(name: String, min: Int, max: Int, value: Int, onChange: (Int) -> Unit) =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+            addView(text(name, 13f, color = MUTED), LinearLayout.LayoutParams(dp(64), -2))
+            addView(SeekBar(this@MainActivity).apply {
+                this.max = max - min
+                progress = value - min
+                contentDescription = "$name du dragon"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { if (fromUser) onChange(min + p) }
+                    override fun onStartTrackingTouch(sb: SeekBar) = Unit
+                    override fun onStopTrackingTouch(sb: SeekBar) = Unit
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+
     private lateinit var wallpaperText: TextView
     private lateinit var wallpaperButton: TextView
 
@@ -221,7 +228,16 @@ class MainActivity : Activity() {
             }
         }
         row.addView(wallpaperButton, LinearLayout.LayoutParams(-2, -2))
-        return wrap(row)
+
+        dragonSliders = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dragonSliders.addView(slider("Hauteur", -80, 60, prefs.dragonHeight) { prefs.dragonHeight = it })
+        dragonSliders.addView(slider("Taille", 65, 125, prefs.dragonSize) { prefs.dragonSize = it })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        row.background = null; row.elevation = 0f; row.setPadding(0, 0, 0, 0)
+        val outer = card()
+        box.addView(row); box.addView(dragonSliders)
+        outer.addView(box)
+        return wrap(outer)
     }
 
     private lateinit var contactsCard: View
@@ -272,9 +288,10 @@ class MainActivity : Activity() {
 
     private fun renderVoice() {
         val dragon = runCatching { DragonWallpaper.isSet(this) }.getOrDefault(false)
-        wallpaperText.text = if (dragon) "Il vit sur ton écran d'accueil. Touche-le, ou double-tape pour lui parler."
+        wallpaperText.text = if (dragon) "Il vit sur ton écran d'accueil. Touche-le pour lui parler, double-tape pour écrire."
         else "Un fond d'écran vivant qui t'écoute et part en mission."
         wallpaperButton.visibility = if (dragon) View.GONE else View.VISIBLE
+        dragonSliders.visibility = if (dragon) View.VISIBLE else View.GONE
         contactsCard.visibility = if (WhatsApp.contactsAllowed(this)) View.GONE else View.VISIBLE
         val on = voiceOn()
         voiceText.text = if (on) "Dis « Hey Pixel », attends son « Oui ? », puis parle. Écoute sur le téléphone, écran allumé seulement."

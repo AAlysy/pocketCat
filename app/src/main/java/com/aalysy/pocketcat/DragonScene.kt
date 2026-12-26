@@ -57,12 +57,19 @@ class DragonScene(context: Context) {
     private var now = 0L
     private var nextIdle = 0L
     private var idleSince = 0L
+    private var lastCare = 0L                            // dernière attention reçue : il ne s'endort pas au nez des gens
     private var x = 390f
     private var walkFrom = 390f
     private var walkTo = 390f
     private var found = false
     private var speech = ""
     private var speechUntil = 0L
+
+    // réglages : hauteur et taille
+    private var ground = GROUND
+    private var size = 1f
+
+    fun adjust(height: Int, percent: Int) { ground = GROUND + height; size = percent / 100f; place() }
 
     // repère écran
     private var s = 1f
@@ -104,6 +111,7 @@ class DragonScene(context: Context) {
         if (act == Act.WALK) x = walkX()
         if (a == Act.THINK) { walkFrom = x; walkTo = x }
         act = a; t0 = now
+        if (a >= Act.POKED) lastCare = now
         if (a != Act.IDLE) speechUntil = 0L
         place()
     }
@@ -124,7 +132,7 @@ class DragonScene(context: Context) {
     fun hit(px: Float, py: Float): Boolean {
         val ux = (px - dx) / s
         val uy = (py - dy) / s
-        return act != Act.AWAY && abs(ux - bodyX()) < 170f && uy > GROUND - 310f && uy < GROUND + 40f
+        return act != Act.AWAY && abs(ux - bodyX()) < 170f * size && uy > ground - 310f * size && uy < ground + 40f
     }
 
     private fun walkX(): Float {
@@ -138,9 +146,9 @@ class DragonScene(context: Context) {
         val el = now - t0
         when (act) {
             Act.IDLE -> when {
-                hold -> nextIdle = now + 3000
-                tired && now - idleSince > 12_000 -> play(Act.NAP)
-                nightAmount() == 1f && now - idleSince > 45_000 -> play(Act.NAP)
+                hold -> { nextIdle = now + 3000; lastCare = now }
+                tired && now - idleSince > 8_000 && now - lastCare > 25_000 -> play(Act.NAP)
+                nightAmount() == 1f && now - lastCare > 60_000 && now - idleSince > 45_000 -> play(Act.NAP)
                 now > nextIdle -> {
                     val since = idleSince
                     val r = Random.nextFloat()
@@ -171,7 +179,7 @@ class DragonScene(context: Context) {
 
     private fun place() {
         headX = dx + bodyX() * s
-        headY = dy + (GROUND - if (act == Act.NAP) 215f else 300f) * s
+        headY = dy + (ground - (if (act == Act.NAP) 215f else 300f) * size) * s
     }
 
     // ------------------------------------------------------------ dessin
@@ -231,18 +239,18 @@ class DragonScene(context: Context) {
         }
         val r = (if (out) 0.35f else if (tired) 0.6f else 1f) * (1f + 0.04f * sin(time * 17f))
         c.save()
-        c.translate(FIRE_X, GROUND)
-        c.scale(r, r * 0.3f)
+        c.translate(FIRE_X, ground)
+        c.scale(r * size, r * 0.3f * size)
         c.drawCircle(0f, 0f, 300f, firelight)
         c.restore()
-        sprite(c, name, FIRE_X, GROUND + 18f)
+        sprite(c, name, FIRE_X, ground + 18f * size, size)
     }
 
     private fun dragon(c: Canvas, time: Float) {
         val el = now - t0
         var name = "sit"
         var px = bodyX()
-        var py = GROUND
+        var py = ground
         var scale = 1f
         var flip = false
         var grounded = true
@@ -288,7 +296,7 @@ class DragonScene(context: Context) {
                     name = "away"; grounded = false
                     scale = 1f - 0.9f * u
                     px += (CRATER_X - px) * u
-                    py = GROUND - 210f + (CRATER_Y - (GROUND - 210f)) * u - 120f * sin(u * PI).toFloat() + 9f * sin(el / 60f)
+                    py = ground - 210f + (CRATER_Y - (ground - 210f)) * u - 120f * sin(u * PI).toFloat() + 9f * sin(el / 60f)
                 }
             }
             Act.BACK -> when {
@@ -296,7 +304,7 @@ class DragonScene(context: Context) {
                     val u = ease(el / 1150f)
                     name = FLAP[((el / 95) % 4).toInt()]; grounded = false
                     px = -210f + (LAND_X + 210f) * u
-                    py = GROUND - 420f * (1f - u) - 30f
+                    py = ground - 420f * (1f - u) - 30f
                 }
                 el < 1500 -> name = "land"
                 !found -> name = "sad"
@@ -307,12 +315,12 @@ class DragonScene(context: Context) {
         }
         if (grounded) {
             shape.color = Color.argb(80, 0, 0, 0)
-            dst.set(px - 135f, GROUND - 22f, px + 135f, GROUND + 14f)
+            dst.set(px - 135f * size, ground - 22f * size, px + 135f * size, ground + 14f * size)
             c.drawOval(dst, shape)
         }
         val low = name.startsWith("sleep") || name == "lie"
         val breath = if (act == Act.WALK || act == Act.THINK || !grounded) 1f else 1f + 0.012f * sin(time * if (low) 1.7f else 2.6f)
-        sprite(c, name, px, py + if (low) 12f else 0f, scale, flip, breath)
+        sprite(c, name, px, py + if (low) 12f * size else 0f, scale * size, flip, breath)
     }
 
     private fun sprite(c: Canvas, name: String, cx: Float, bottom: Float, scale: Float = 1f, flip: Boolean = false, stretch: Float = 1f) {
@@ -327,7 +335,7 @@ class DragonScene(context: Context) {
     private fun bubble(c: Canvas) {
         val w = ink.measureText(speech) + 70f
         val cx = bodyX().coerceIn(w / 2 + 20f, W - w / 2 - 20f)
-        val y = GROUND - 390f
+        val y = ground - 300f * size - 90f
         shape.color = Color.WHITE
         dst.set(cx - w / 2, y, cx + w / 2, y + 78f)
         c.drawRoundRect(dst, 39f, 39f, shape)

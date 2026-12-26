@@ -33,7 +33,7 @@ class DragonWallpaper : WallpaperService() {
         private var downY = 0f
         private var lastTouch = 0L
         private var lastTap = 0L
-        private val singleTap = Runnable { World.onTap?.invoke() }
+        private val singleTap = Runnable { if (World.onTap?.invoke() != true) talk() }
 
         override fun onCreate(holder: SurfaceHolder) {
             super.onCreate(holder)
@@ -66,6 +66,8 @@ class DragonWallpaper : WallpaperService() {
             if (drawing || !ready) return
             drawing = true
             readBattery()
+            val p = Prefs(this@DragonWallpaper)
+            scene.adjust(p.dragonHeight, p.dragonSize)
             if (isPreview) scene.idle() else World.show(scene)
             Choreographer.getInstance().postFrameCallback(this)
         }
@@ -116,23 +118,12 @@ class DragonWallpaper : WallpaperService() {
             return super.onCommand(action, x, y, z, extras, resultRequested)
         }
 
-        /** Pixel n'est pas lancé : un deuxième toucher le réveille. Passer par l'app est obligatoire pour avoir le micro. */
-        private fun wake(t: Long) {
-            if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return
-            if (t - askedAt > 4000) {
-                askedAt = t
-                scene.say("Touche-moi encore pour me parler")
-                return
-            }
-            askedAt = 0L
+        /** Service pas lancé, ou sans micro : la fenêtre transparente s'en charge, puis il écoute. */
+        private fun talk() {
             runCatching {
-                startActivity(
-                    Intent(this@DragonWallpaper, MainActivity::class.java).setAction(ACTION_WAKE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            }.onFailure { scene.say("Ouvre PocketCat pour me réveiller") }
+                startActivity(Intent(this@DragonWallpaper, TalkActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { scene.say("Ouvre PocketCat pour me parler") }
         }
-
-        private var askedAt = 0L
 
         private fun tap(x: Float, y: Float) {
             if (!scene.hit(x, y)) return
@@ -142,17 +133,14 @@ class DragonWallpaper : WallpaperService() {
             main.removeCallbacks(singleTap)
             scene.poke()
             when {
-                isPreview -> Unit
-                World.onTap == null -> wake(t)
-                double -> World.onDoubleTap?.invoke()
+                isPreview || getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true -> Unit
+                double && World.onDoubleTap != null -> World.onDoubleTap?.invoke()
                 else -> main.postDelayed(singleTap, 340)
             }
         }
     }
 
     companion object {
-        const val ACTION_WAKE = "com.aalysy.pocketcat.WAKE"
-
         fun isSet(c: Context) =
             WallpaperManager.getInstance(c).wallpaperInfo?.component == ComponentName(c, DragonWallpaper::class.java)
 

@@ -35,11 +35,11 @@ Demande-lui de chercher quelque chose (« Trouve-moi le meilleur billet pour Dak
 
 À l'écran d'accueil, un petit dragon remplace le chat ; dans les autres applis, le chat revient.
 Il se promène, dort quand la batterie passe sous 15 % (le feu s'éteint), et la nuit tombe entre 19 h et 21 h.
-Toucher = panneau, double-tap = parler. En mission il s'envole vers le volcan ; face à une arnaque il crache du feu.
+Toucher = parler, double-tap = panneau. Hauteur et taille se règlent dans l'app. En mission il s'envole vers le volcan ; face à une arnaque il crache du feu.
 
 - `DragonWallpaper` (service Android, 30 images/s, en pause dès que l'accueil n'est plus visible) · `DragonScene` (le jeu et le dessin) ·
   `World` (le lien avec `CatService`) · images : `python tools/cut_dragon.py`
-- Le fond d'écran vit seul. Pour la voix et les missions, Pixel doit être réveillé : touche le dragon deux fois, ou passe par l'app.
+- Le fond d'écran vit seul. Le toucher ouvre une fenêtre transparente (`TalkActivity`) qui lance le service et le micro : Android l'exige.
 
 ## Messages WhatsApp
 

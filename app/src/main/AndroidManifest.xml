@@ -75,6 +75,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Toucher le dragon : fenêtre transparente qui lance l'écoute -->
+        <activity
+            android:name=".TalkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Fond d'écran vivant : dessiné seulement quand l'écran d'accueil est visible -->
         <service
             android:name=".DragonWallpaper"

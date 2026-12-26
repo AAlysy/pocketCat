@@ -233,6 +233,14 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             if (::cat.isInitialized) onVoiceSetting() else stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_TALK) {
+            val first = !::cat.isInitialized
+            // ne pas couper un partage d'écran en cours : dans ce cas le micro est déjà pris, ou pas du tout
+            if (first || !micReady && grabber?.active != true) goForeground(withScreen = false) else goForeground(grabber?.active == true)
+            if (first) setupCat(greet = false)
+            main.postDelayed({ if (!destroyed && !speech.listening && mode != Mode.MISSION) talkOrType() }, if (first) 350 else 0)
+            return START_NOT_STICKY
+        }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
         else @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
@@ -309,7 +317,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     // =================================================================== mise en place
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun setupCat() {
+    private fun setupCat(greet: Boolean = true) {
         sprites = Sprites(this, prefs.skin).also { it.preload() }
         cat = CatView(this, sprites, dp(prefs.size))
         measureScreen()
@@ -330,10 +338,18 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }
         registerReceiver(screenReceiver, filter)
         CatBus.onMessage = { msg -> main.post { onMessage(msg) } }
-        World.onTap = { if (panel != null) removePanel() else if (now() - panelClosedAt > 900 && !speech.listening && mode != Mode.MISSION) showPanel() }
-        World.onDoubleTap = { if (!speech.listening && mode != Mode.MISSION) listen() }
+        // toucher = parler, double-tap = panneau (écrire, vérifier une arnaque, jouer)
+        World.onTap = {
+            when {
+                panel != null -> { removePanel(); true }
+                now() - panelClosedAt < 900 || speech.listening || mode == Mode.MISSION -> true
+                micReady -> { listen(); true }
+                else -> false
+            }
+        }
+        World.onDoubleTap = { if (!speech.listening && mode != Mode.MISSION) showPanel() }
         resumeLoop()
-        main.postDelayed({ say("Coucou ! Touche-moi pour me demander quelque chose 🐾", 4000) }, 900)
+        if (greet) main.postDelayed({ say("Coucou ! Touche-moi pour me demander quelque chose 🐾", 4000) }, 900)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1006,6 +1022,9 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         syncWake()
         if (prefs.wakeWord && micReady) say("Je t'écoute ! Dis « Hey Pixel » 👂", 4000)
     }
+
+    /** Micro refusé : on ouvre le panneau pour écrire. */
+    private fun talkOrType() { if (micReady) listen() else showPanel() }
 
     private fun onHeyPixel() {
         if (destroyed || speech.listening) return
@@ -1762,6 +1781,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     companion object {
         const val ACTION_STOP = "com.aalysy.pocketcat.STOP"
         const val ACTION_RELOAD = "com.aalysy.pocketcat.RELOAD"
+        const val ACTION_TALK = "com.aalysy.pocketcat.TALK"
         const val ACTION_VOICE = "com.aalysy.pocketcat.VOICE"
         private const val LEAVE_MS = 1600L         // salut, canne, cape
         private const val SMOKE_MS = 720L
