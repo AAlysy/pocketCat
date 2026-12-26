@@ -109,6 +109,9 @@ class MainActivity : Activity() {
         }
         column.addView(hero())
         column.addView(quickActions())
+        column.addView(voiceCard())
+        contactsCard = contactsCard()
+        column.addView(contactsCard)
         column.addView(checklist())
         column.addView(brainSettings())
         column.addView(catSettings())
@@ -165,6 +168,78 @@ class MainActivity : Activity() {
         secondaryButton = flatButton("") { onSecondaryButton() }
         card.addView(secondaryButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
         return card
+    }
+
+    private lateinit var voiceText: TextView
+    private lateinit var voiceButton: TextView
+
+    /** « Hey Pixel » : le micro n'est demandé que si on l'active ici. */
+    private fun voiceCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(text("🎙️", 24f))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("« Hey Pixel »", 16f, bold = true, color = INK))
+        voiceText = text("", 12.5f, color = MUTED)
+        col.addView(voiceText)
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        voiceButton = chip("", ACCENT, Color.WHITE) { toggleVoice() }
+        row.addView(voiceButton, LinearLayout.LayoutParams(-2, -2))
+        return wrap(row)
+    }
+
+    private lateinit var contactsCard: View
+
+    /** Affichée seulement tant que les contacts ne sont pas autorisés. */
+    private fun contactsCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(text("💬", 24f))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("Messages WhatsApp", 16f, bold = true, color = INK))
+        col.addView(text("« Envoie un message à Awa ». Tes contacts restent sur le téléphone.", 12.5f, color = MUTED))
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(chip("Autoriser", ACCENT, Color.WHITE) {
+            if (contactsAsked && !shouldShowRequestPermissionRationale(Manifest.permission.READ_CONTACTS)) {
+                Toast.makeText(this, "Autorisations → Contacts → Autoriser", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            } else { contactsAsked = true; requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS) }
+        }, LinearLayout.LayoutParams(-2, -2))
+        return wrap(row)
+    }
+
+    private var contactsAsked = false
+
+    private fun toggleVoice() {
+        if (voiceOn()) { prefs.wakeWord = false; applyVoice(); return }
+        prefs.wakeWord = true
+        if (Mic.allowed(this)) { applyVoice(); return }
+        if (micAsked && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            // refusé définitivement : Android n'affiche plus la demande
+            Toast.makeText(this, "Autorisations → Microphone → Autoriser", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } else { micAsked = true; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC) }
+    }
+
+    private var micAsked = false
+    private fun voiceOn() = prefs.wakeWord && Mic.allowed(this)
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (code == REQ_MIC) applyVoice()
+        if (code == REQ_CONTACTS) renderVoice()
+    }
+
+    private fun applyVoice() {
+        renderVoice()
+        if (CatService.isRunning) startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_VOICE))
+    }
+
+    private fun renderVoice() {
+        contactsCard.visibility = if (WhatsApp.contactsAllowed(this)) View.GONE else View.VISIBLE
+        val on = voiceOn()
+        voiceText.text = if (on) "Dis « Hey Pixel », attends son « Oui ? », puis parle. Écoute sur le téléphone, écran allumé seulement."
+        else "Appelle-le à la voix, sans toucher l'écran."
+        voiceButton.text = if (on) "Désactiver" else "Activer"
+        voiceButton.background = rounded(if (on) Color.parseColor("#64748B") else ACCENT, 18)
     }
 
     private fun quickActions(): View {
@@ -288,6 +363,7 @@ class MainActivity : Activity() {
         mainButton.text = if (running) "Ranger ${prefs.catName}" else "▶  Réveiller ${prefs.catName}"
         mainButton.background = rounded(if (running) Color.parseColor("#64748B") else ACCENT, 18)
         secondaryButton.text = if (running) "Relancer avec la lecture d'écran" else "Sans lecture d'écran"
+        renderVoice()
         renderChecklist()
     }
 
@@ -558,6 +634,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAPTURE = 7
+        private const val REQ_MIC = 8
+        private const val REQ_CONTACTS = 9
         private val ACCENT = Color.parseColor("#7C3AED")
         private val ACCENT_DARK = Color.parseColor("#5B21B6")
         private val INK = Color.parseColor("#1E1B2E")

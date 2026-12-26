@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -16,6 +17,7 @@ data class Answer(
     val clues: List<String>,
     val sources: List<Pair<String, String>>,   // (titre, url)
     val mood: String,
+    val key: String = "",                      // résultat en un coup d'œil, affiché en grand
 )
 
 class BrainException(message: String) : Exception(message)
@@ -36,6 +38,52 @@ class Brain(private val prefs: Prefs) {
         history.addLast(question to answer.text)
         while (history.size > 4) history.removeFirst()
         return answer
+    }
+
+    /** Rédige un message à envoyer. Seule la phrase dictée part à l'IA, jamais la liste des contacts. */
+    fun compose(request: String): Outgoing {
+        val system = """
+Ton humain te demande d'envoyer un message à quelqu'un. Sa phrase vient souvent de la voix, avec des erreurs de transcription.
+Sépare le destinataire et le message, puis écris le message comme si c'était lui qui parlait au destinataire.
+- « dis à Awa que je suis en retard » → destinataire « Awa », message « Je suis en retard ».
+- « demande à Paul s'il vient » → « Tu viens ? »
+- N'ajoute aucune information, promesse, formule ou emoji qu'il n'a pas demandés. Garde son ton. Corrige l'orthographe.
+- Destinataire : seulement le nom dit, tel quel, sans « à » ni « WhatsApp ». Chaîne vide s'il n'est pas dit.
+- Message : chaîne vide s'il n'a pas dit quoi écrire.
+Réponds UNIQUEMENT avec un objet JSON : {"destinataire": "…", "message": "…"}
+""".trimIndent()
+        val raw = if (prefs.provider == Prefs.PROVIDER_MISTRAL) askMistral(request, null, system, withHistory = false).first
+        else askAnthropic(request, null, system, maxSearches = 0, withHistory = false).first
+        val o = JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1))
+        return Outgoing(o.optString("destinataire").trim(), o.optString("message").trim())
+    }
+
+    /** Mission : cherche sur le web et rapporte un résultat. Verdict TROUVE ou RIEN. */
+    fun search(request: String): Answer {
+        if (!prefs.hasKey()) throw BrainException("Il me faut une clé API : ouvre PocketCat > Réglages.")
+        if (prefs.provider != Prefs.PROVIDER_ANTHROPIC || !prefs.webSearch) throw BrainException(
+            "Pour partir en mission, il me faut Claude avec la recherche web : active-les dans PocketCat > Réglages."
+        )
+        val (raw, citations) = askAnthropic(request, null, searchPrompt(), maxSearches = 5)
+        val a = parse(raw, citations)
+        val found = a.verdict == "TROUVE"
+        val flight = flightQuery(raw)
+        history.addLast(request to a.text)          // pour pouvoir enchaîner : « et en février ? »
+        while (history.size > 4) history.removeFirst()
+        return a.copy(
+            verdict = if (found) "TROUVE" else "RIEN",
+            sources = (listOfNotNull(flight) + a.sources).take(5),
+            mood = if (found) "content" else "perplexe",
+        )
+    }
+
+    /** Les prix d'avion bougent sans arrêt : on donne toujours un lien vers la recherche en direct. */
+    private fun flightQuery(raw: String): Pair<String, String>? {
+        val q = runCatching { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).optString("vol") }
+            .getOrNull()?.trim().orEmpty()
+        if (q.isEmpty() || q == "null") return null
+        return "Voir les prix en direct (Google Flights)" to
+            "https://www.google.com/travel/flights?hl=fr&curr=EUR&q=" + URLEncoder.encode(q, "UTF-8")
     }
 
     fun forget() = history.clear()
@@ -61,14 +109,19 @@ Règles :
   crypto « garantie », faux concours, célébrité qui recommande un placement (souvent deepfake), demande de code ou de paiement.
 - Image ou vidéo générée par IA : donne des indices concrets, et reste prudent (INCERTAIN si tu n'es pas sûr).
 - Si la question n'est pas une vérification (« c'est quoi ? », « explique »), verdict INFO.
-- Réponds dans la langue de la question (français par défaut). Court : 2 à 4 phrases.
+- Question simple (capitale, date, calcul) : donne juste la réponse, en une phrase.
+- La question peut venir de la voix et être mal transcrite (« pour moi la capitale… » = « donne-moi la capitale… ») : réponds à l'intention.
+- Ne parle jamais de ta méthode : ni si tu as cherché ou non, ni de l'absence de source, ni de tes réponses précédentes.
+  Ne corrige une réponse passée que si on te le demande.
+- Réponds dans la langue de la question (français par défaut). Très court : la réponse s'affiche dans une petite carte.
 
 Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {
   "verdict": "INFO | VRAI | FAUX | TROMPEUR | ARNAQUE | PUB | SATIRE | IA | INCERTAIN",
-  "titre": "8 mots maximum",
-  "reponse": "2 à 4 phrases",
-  "indices": ["3 indices concrets maximum"],
+  "cle": "la réponse en un coup d'œil si elle tient en 22 caractères (nom, date, nombre), sinon chaîne vide",
+  "titre": "7 mots maximum, sans répéter cle",
+  "reponse": "1 à 3 phrases courtes, 45 mots maximum",
+  "indices": ["3 indices concrets maximum, 14 mots chacun"],
   "sources": [{"titre": "…", "url": "https://…"}],
   "humeur": "content | inquiet | panique | perplexe"
 }
@@ -76,11 +129,49 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
 """.trimIndent()
     }
 
+    private fun searchPrompt(): String {
+        val today = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE).format(Date())
+        return """
+Tu es ${prefs.catName}, un petit chat détective. On est le $today. Ton humain t'envoie chercher quelque chose sur le web.
+Tu le tutoies, ton ton est complice, mais tu es rigoureux.
+
+Règles :
+- Cherche vraiment sur le web avant de répondre, puis compare ce que tu trouves.
+- N'annonce un prix, un horaire ou une disponibilité que si tu l'as lu dans une source, et dis d'où il vient.
+  N'invente et n'estime jamais un prix. Précise qu'il peut avoir changé.
+- S'il manque une information (dates, ville de départ, budget), ne bloque pas : donne ce que tu as trouvé
+  et dis ce qu'il faut préciser.
+- Rien de fiable ? Dis-le franchement : verdict RIEN, et propose une piste.
+- N'écarte pas un site trop beau pour être vrai en silence : préviens si une offre semble être une arnaque.
+- N'invente jamais d'URL.
+- Réponds seulement à la dernière demande.
+- Elle peut venir de la voix et être mal transcrite : réponds à l'intention.
+- Ne parle jamais de ta méthode : ni si tu as cherché ou non, ni de l'absence de source, ni de tes réponses précédentes.
+  Ne corrige une réponse passée que si on te le demande.
+- La réponse s'affiche dans une petite carte sur un téléphone : va droit au but, sans remplissage.
+
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
+{
+  "verdict": "TROUVE | RIEN",
+  "cle": "le résultat en un coup d'œil, 22 caractères maximum (prix, nombre, date, nom), sinon chaîne vide",
+  "titre": "ce que c'est, 7 mots maximum, sans répéter cle",
+  "reponse": "1 ou 2 phrases courtes, 35 mots maximum",
+  "indices": ["2 ou 3 détails utiles, 14 mots maximum chacun"],
+  "sources": [{"titre": "…", "url": "https://…"}],
+  "vol": "seulement pour un billet d'avion : la recherche en anglais, ex. flights from Paris to Dakar on 2027-02-10, sinon chaîne vide",
+  "humeur": "content | perplexe"
+}
+""".trimIndent()
+    }
+
     // ---------------------------------------------------------------- Anthropic
 
-    private fun askAnthropic(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
+    private fun askAnthropic(
+        question: String, img: String?, system: String = systemPrompt(), maxSearches: Int = 3,
+        withHistory: Boolean = true,
+    ): Pair<String, List<Pair<String, String>>> {
         val messages = JSONArray()
-        history.forEach { (q, a) ->
+        if (withHistory) history.forEach { (q, a) ->
             messages.put(JSONObject().put("role", "user").put("content", q))
             messages.put(JSONObject().put("role", "assistant").put("content", a))
         }
@@ -95,19 +186,19 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
 
         val body = JSONObject()
             .put("model", prefs.anthropicModel)
-            .put("max_tokens", 1500)
-            .put("system", systemPrompt())
+            .put("max_tokens", 4000)
+            .put("system", system)
             .put("messages", messages)
-        if (prefs.webSearch) body.put(
+        if (prefs.webSearch && maxSearches > 0) body.put(
             "tools", JSONArray().put(
-                JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)
+                JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", maxSearches)
             )
         )
 
         val text = StringBuilder()
         val citations = LinkedHashMap<String, String>()   // url -> titre
-        // Avec un outil serveur, l'API peut rendre la main (pause_turn) : on relance une fois.
-        repeat(2) {
+        // Avec un outil serveur, l'API peut rendre la main (pause_turn) : on relance jusqu'à la réponse.
+        repeat(5) {
             val res = post(
                 "https://api.anthropic.com/v1/messages", body,
                 mapOf("x-api-key" to prefs.anthropicKey, "anthropic-version" to "2023-06-01")
@@ -125,20 +216,26 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
                     }
                 }
             }
-            if (res.optString("stop_reason") != "pause_turn") {
+            val stop = res.optString("stop_reason")
+            if (stop != "pause_turn") {
+                // Sans ça, une réponse coupée ou vide s'affichait comme « Je n'ai rien compris »
+                if (text.isBlank() || stop == "max_tokens") throw BrainException("Ma recherche a été coupée avant la fin. Réessaie, ou demande plus précis.")
                 return text.toString() to citations.map { (u, t) -> t to u }
             }
             messages.put(JSONObject().put("role", "assistant").put("content", blocks))
             body.put("messages", messages)
         }
+        if (text.isBlank()) throw BrainException("Ma recherche prend trop de temps. Réessaie, ou demande plus précis.")
         return text.toString() to citations.map { (u, t) -> t to u }
     }
 
     // ---------------------------------------------------------------- Mistral
 
-    private fun askMistral(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
-        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt()))
-        history.forEach { (q, a) ->
+    private fun askMistral(
+        question: String, img: String?, system: String = systemPrompt(), withHistory: Boolean = true,
+    ): Pair<String, List<Pair<String, String>>> {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+        if (withHistory) history.forEach { (q, a) ->
             messages.put(JSONObject().put("role", "user").put("content", q))
             messages.put(JSONObject().put("role", "assistant").put("content", a))
         }
@@ -218,6 +315,7 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
             clues = clues.filter { it.isNotBlank() }.take(3),
             sources = allSources,
             mood = json.optString("humeur", "content"),
+            key = json.optString("cle").trim().takeIf { it.length <= 32 && it != "null" }.orEmpty(),
         )
     }
 }

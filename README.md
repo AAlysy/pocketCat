@@ -17,7 +17,28 @@ par-dessus TikTok, Facebook ou WhatsApp. On le touche et on lui demande « c'est
 | **Fact-check** | Claude + recherche web (verdict VRAI / FAUX / TROMPEUR / ARNAQUE / PUB / SATIRE / IA / INCERTAIN, indices, sources cliquables) ou Mistral (vision, sans web) |
 | **Messages** | Optionnel : le chat saute quand un SMS ou un WhatsApp arrive, et repère les arnaques localement (colis, amende, CPF, lien raccourci…). « Analyser avec l'IA » envoie le texte au LLM, uniquement sur demande |
 
-Aucune dépendance externe : SDK Android et stdlib Kotlin seulement.
+Peu de dépendances : ML Kit (lecture de texte) et ONNX Runtime (« Hey Pixel »), pas d'AndroidX.
+
+## Missions
+
+Demande-lui de chercher quelque chose (« Trouve-moi le meilleur billet pour Dakar », « Compare… ») : il passe en
+**détective**, disparaît dans la fumée, son monocle flotte pendant la recherche, puis il revient avec le résultat, ou bredouille.
+
+- Au clavier, avec le bouton **🕵️ Mission**, ou à la voix : dis **« Hey Pixel »**, attends son « Oui ? », puis parle. Le bouton **🎙️** fait pareil au toucher.
+- « Hey Pixel » s'active dans l'app (carte 🎙️). La détection tourne sur le téléphone, écran allumé seulement (`Voice.kt`, `tools/wakeword/`) ; la demande est ensuite transcrite par la reconnaissance vocale du téléphone (en général Google).
+- La demande est reconnue sur le téléphone (`Missions.kt`) ; la recherche passe par Claude + recherche web, donc il faut une clé Anthropic.
+- Pour un billet d'avion, il ajoute un lien Google Flights : les prix lus sur le web peuvent avoir changé.
+- **Nouvelle tenue** : planche 4 x 4 sur fond vert dans `tools/sheets/`, son nom dans `tools/cut_costume.py`
+  (`python tools/cut_costume.py` crée les 5 pelages), puis une entrée dans `Costume` et sa règle dans `Missions.costumeFor`.
+
+## Messages WhatsApp
+
+« Hey Pixel… envoie un message à Awa pour lui dire que j'arrive » : il rédige, retrouve le contact, montre une carte de
+relecture, puis ouvre la conversation avec le texte déjà écrit. **C'est toi qui appuies sur Envoyer.**
+
+- Seule la phrase dictée part à l'IA. Les contacts sont lus sur le téléphone (autorisation facultative : sans elle, on choisit dans WhatsApp).
+- Plusieurs contacts possibles : il demande lequel, il ne devine jamais.
+- Pas d'envoi automatique : aucun moyen officiel depuis un compte WhatsApp personnel (`WhatsApp.kt`).
 
 ## Anti-arnaque (v0.2)
 
@@ -53,6 +74,9 @@ MainActivity      réglages, permissions, consentement de partage d'écran
 CatService        foreground service : fenêtres overlay, boucle Choreographer, physique, jeu, panneau, bulles
 CatView           dessin du sprite + collier recoloré selon l'humeur, inclinaison, écrasement
 ScreenGrabber     MediaProjection + VirtualDisplay + ImageReader → dernière image → JPEG base64
+Missions          reconnaît une demande de recherche, choisit la tenue ; MagicView = fumée et monocle
+Voice             WakeWord = « Hey Pixel » (ONNX, local) ; SpeechInput = transcription de la demande
+AnswerCard        la carte de réponse, qui sort du chat
 Brain             appels HTTP Anthropic (web_search) / Mistral, prompt, parsing JSON du verdict
 MessageWatcher    NotificationListenerService + ScamHeuristics (règles locales)
 ```

@@ -52,6 +52,8 @@ object Verdicts {
         "IA" -> Style("Généré par IA", Color.parseColor("#DB2777"), "🤖")
         "INCERTAIN" -> Style("Incertain", Color.parseColor("#6B7280"), "🤔")
         "SUSPECT" -> Style("Suspect", Color.parseColor("#DC2626"), "🚨")
+        "TROUVE" -> Style("Trouvé", Color.parseColor("#7C3AED"), "🕵️")
+        "RIEN" -> Style("Rien trouvé", Color.parseColor("#6B7280"), "🕵️")
         "ERREUR" -> Style("Oups", Color.parseColor("#6B7280"), "😿")
         else -> Style("Info", Color.parseColor("#2563EB"), "💡")
     }

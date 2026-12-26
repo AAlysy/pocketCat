@@ -48,6 +48,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("message_alerts", true)
         set(v) = sp.edit().putBoolean("message_alerts", v).apply()
 
+    /** Écouter « Hey Pixel » (désactivé tant que l'utilisateur ne l'a pas choisi). */
+    var wakeWord: Boolean
+        get() = sp.getBoolean("wake_word", false)
+        set(v) = sp.edit().putBoolean("wake_word", v).apply()
+
     var bestScore: Int
         get() = sp.getInt("best_score", 0)
         set(v) = sp.edit().putInt("best_score", v).apply()

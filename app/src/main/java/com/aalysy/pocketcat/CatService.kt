@@ -43,6 +43,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.view.animation.OvershootInterpolator
 import android.widget.TextView
 import java.util.concurrent.Executors
 import kotlin.math.PI
@@ -66,9 +67,11 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         CLIMB, CLING,                                 // sur un mur
         HANG, SHIMMY,                                 // au plafond
         HUNT,                                         // jeu de la souris
+        MISSION,                                      // déguisé, parti chercher quelque chose
     }
 
     private enum class Surface { FLOOR, WALL, CEILING }
+    private enum class Phase { ARRIVE, LEAVE, AWAY, BACK }
     private enum class Hunt { CHASE, CROUCH, POUNCE, LAND, RESULT }
 
     private lateinit var prefs: Prefs
@@ -165,6 +168,16 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var dodges = 0
     private var catches = 0
 
+    // mission : arrivée déguisée → tour de magie → monocle qui flotte → retour avec le résultat
+    private var magic: MagicView? = null
+    private var costume = Costume.DETECTIVE
+    private var phase = Phase.ARRIVE
+    private var phaseT0 = 0L
+    private var missionId = 0
+    private var missionResult: Answer? = null
+    private var missionQuestion = ""
+    private var missionShown = false
+
     // fenêtres secondaires
     private var panel: View? = null
     private var bubble: View? = null
@@ -172,11 +185,22 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private var quipParams: WindowManager.LayoutParams? = null
     private val hideQuip = Runnable { removeQuip() }
 
+    // voix
+    private var micReady = false
+    private val speech by lazy { SpeechInput(this) }
+    private val wake by lazy {
+        WakeWord(this, onWake = { main.post { onHeyPixel() } }, onError = { e ->
+            main.post { if (!destroyed) say("Je n'entends plus « Hey Pixel » : $e 🙉", 5000) }
+        })
+    }
+
     private val themed by lazy { ContextThemeWrapper(this, android.R.style.Theme_Material_Light_NoActionBar) }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.action == Intent.ACTION_SCREEN_OFF) pauseLoop() else resumeLoop()
+            if (i.action == Intent.ACTION_SCREEN_OFF) {
+                pauseLoop(); speech.cancel(); wake.stop()        // écran éteint : il n'écoute plus
+            } else { resumeLoop(); syncWake() }
         }
     }
 
@@ -198,18 +222,18 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_RELOAD -> { if (::cat.isInitialized) reloadLook(); return START_NOT_STICKY }
         }
+        if (intent?.action == ACTION_VOICE) {
+            // réglage « Hey Pixel » changé dans l'app, chat déjà lancé
+            if (::cat.isInitialized) onVoiceSetting() else stopSelf()
+            return START_NOT_STICKY
+        }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
         else @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
 
         // Android 14+ : startForeground(type mediaProjection) AVANT getMediaProjection
         val withScreen = data != null && resultCode != 0
-        val type = when {
-            withScreen -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            else -> 0
-        }
-        if (type != 0) startForeground(NOTIF_ID, buildNotification(), type) else startForeground(NOTIF_ID, buildNotification())
+        goForeground(withScreen)
 
         if (!::cat.isInitialized) setupCat()
 
@@ -225,7 +249,24 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                 }
             }.onFailure { say("Impossible de partager l'écran : ${it.message}", 5000) }.getOrNull()
         }
+        syncWake()
         return START_NOT_STICKY
+    }
+
+    /** Le type « microphone » ne s'obtient que si l'app est visible au démarrage : on le prend dès que le micro est autorisé. */
+    private fun goForeground(withScreen: Boolean) {
+        val base = when {
+            withScreen -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            else -> 0
+        }
+        if (Build.VERSION.SDK_INT >= 30 && Mic.allowed(this)) {
+            micReady = runCatching {
+                startForeground(NOTIF_ID, buildNotification(), base or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            }.isSuccess
+            if (micReady) return
+        } else micReady = Mic.allowed(this)              // Android 10 : pas de type dédié
+        if (base != 0) startForeground(NOTIF_ID, buildNotification(), base) else startForeground(NOTIF_ID, buildNotification())
     }
 
     override fun onDestroy() {
@@ -236,9 +277,10 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         sensorManager?.unregisterListener(this)
         runCatching { unregisterReceiver(screenReceiver) }
         CatBus.onMessage = null
+        wake.stop(); speech.cancel()
         grabber?.stop()
         grabber = null
-        removePanel(); removeBubble(); removeQuip(); removeMouse()
+        removePanel(); removeBubble(); removeQuip(); removeMouse(); removeMagic()
         if (::cat.isInitialized) runCatching { wm.removeView(cat) }
         worker.shutdownNow()
         super.onDestroy()
@@ -249,6 +291,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         if (!::cat.isInitialized) return
         measureScreen()
         x = x.coerceIn(0f, maxX())
+        if (mode == Mode.MISSION) { y = floorY; placeMagic(); return }
         when (surface()) {
             Surface.FLOOR -> if (mode == Mode.SIT || mode == Mode.WALK || mode == Mode.SLEEP) y = floorY else mode = Mode.FALL
             Surface.WALL -> { x = wallX(); y = y.coerceIn(0f, floorY) }
@@ -286,6 +329,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun reloadLook() {
+        abortMission()
         sprites = Sprites(this, prefs.skin).also { it.preload() }
         runCatching { wm.removeView(cat) }
         cat = CatView(this, sprites, dp(prefs.size))
@@ -422,6 +466,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
                 if (t > gameEnds) endGame()
             }
             Mode.HUNT -> stepHunt(dt, t)
+            Mode.MISSION -> stepMission(t)
             Mode.SIT -> {
                 // téléphone bien penché : le chat glisse vers le bas de la pente
                 if (abs(up[0]) > 4.5f && !shaking) {
@@ -440,6 +485,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
         cat.squash += (1f - cat.squash) * min(1f, dt * 9f)
         cat.tiltDeg = when {
+            mode == Mode.MISSION -> theta * 0.3f      // il tient mieux debout quand il travaille
             mode == Mode.DRAG -> theta * 0.5f + (vx / 60f).coerceIn(-25f, 25f)
             surface() == Surface.CEILING -> theta * 0.8f + if (mode == Mode.SHIMMY) sin(t / 160.0).toFloat() * 6f else 0f
             else -> theta
@@ -554,6 +600,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     }
 
     private fun currentFrame(t: Long): String {
+        if (mode == Mode.MISSION) return missionFrame(t)
         val surf = surface()
         // les frames ponctuelles (réactions) sont dessinées au sol : seulement quand il est au sol
         val o = overrideFrame
@@ -583,6 +630,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             Mode.HANG -> listOf("hang_0", "hang_1", "hang_0", "hang_2")[((t / 700) % 4).toInt()]
             Mode.SHIMMY -> if ((t / 260) % 2 == 0L) "hang_one_0" else "hang_one_1"
             Mode.HUNT -> huntFrame(t)
+            Mode.MISSION -> missionFrame(t)
             Mode.SIT -> {
                 if (abs(up[0]) > 4.5f) return Sprites.WALK[((t / 90) % 6).toInt()]
                 if (t > nextBlink) { blinkUntil = t + 160; nextBlink = t + Random.nextLong(2500, 6000) }
@@ -619,7 +667,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     /** Secousse : griffes dehors, il s'accroche à ce qu'il peut. Puis il a le tournis. */
     private fun updateShake(dt: Float, t: Long) {
         shakeLevel = (shakeLevel - dt * 45f).coerceAtLeast(0f)
-        if (mode == Mode.DRAG || mode == Mode.HUNT) { shaking = false; return }
+        if (mode == Mode.DRAG || mode == Mode.HUNT || mode == Mode.MISSION) { shaking = false; return }
         if (!shaking && shakeLevel > 30f) {
             shaking = true
             calmSince = 0L
@@ -659,6 +707,10 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
     private fun onCatTouch(e: MotionEvent) {
         val t = now()
+        if (mode == Mode.MISSION) {                   // en mission on ne l'attrape pas ; au retour, un toucher le libère
+            if (e.actionMasked == MotionEvent.ACTION_UP && phase == Phase.BACK && missionShown) finishMission()
+            return
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = e.rawX; downRawY = e.rawY
@@ -731,6 +783,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             }
             Mode.HUNT -> say("Bouge la souris, pas moi ! 🐭", 1200)
             Mode.SLEEP -> { mode = Mode.SIT; setOverride("stretch", 900); say("Mmh… quoi ? 😴", 1500) }
+            Mode.MISSION -> Unit
             Mode.THINK -> say("Attends, je regarde… 🔍", 1500)
             else -> if (panel != null) removePanel() else if (now() - panelClosedAt > 350) showPanel()
         }
@@ -914,6 +967,246 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         mouse = null; mouseParams = null
     }
 
+    // =================================================================== missions
+
+    /** Écoute « Hey Pixel » si c'est activé et que personne d'autre n'a besoin du micro. */
+    private fun syncWake() {
+        if (destroyed) return
+        if (prefs.wakeWord && micReady && running && !speech.listening) wake.start() else wake.stop()
+    }
+
+    private fun onVoiceSetting() {
+        if (prefs.wakeWord && !micReady) {
+            if (grabber?.active == true) {                 // changer de type ici couperait le partage d'écran
+                say("Range-moi puis réveille-moi pour que je t'entende 🎙️", 6000); return
+            }
+            goForeground(withScreen = false)
+        }
+        syncWake()
+        if (prefs.wakeWord && micReady) say("Je t'écoute ! Dis « Hey Pixel » 👂", 4000)
+    }
+
+    private fun onHeyPixel() {
+        if (destroyed || speech.listening) return
+        if (mode == Mode.MISSION) {
+            if (phase == Phase.BACK && missionShown) finishMission() else { syncWake(); return }
+        }
+        listen()
+    }
+
+    /** Le chat dresse l'oreille, montre ce qu'il comprend au fil des mots, puis s'exécute. */
+    private fun listen() {
+        if (!micReady) {
+            say("Je n'ai pas accès au micro. Ouvre PocketCat et active « Hey Pixel » 🎙️", 5000); return
+        }
+        wake.stop()
+        removePanel(); removeBubble()
+        if (mode == Mode.GAME) endGame()
+        endMouseGame()
+        if (mode == Mode.SLEEP || mode == Mode.WALK) { mode = Mode.SIT; y = floorY }
+        lastInteraction = now()
+        haptic(strong = false)
+        setOverride("present", 15_000); setMood(CatView.MOOD_THINKING, 15_000)
+        say("Oui ? Je t'écoute 👂", 15_000)
+        speech.listen(
+            onPartial = { say("« $it »", 15_000) },
+            onResult = { heard(); onSpoken(it) },
+            onFail = { heard(); say(it, 4000) },
+        )
+    }
+
+    private fun heard() {
+        overrideFrame = null; moodUntil = 0L
+        removeQuip()
+        main.postDelayed({ syncWake() }, 600)              // laisse le micro se libérer
+    }
+
+    private fun onSpoken(said: String) {
+        val request = Missions.stripWake(said, prefs.catName)
+        if (request.isEmpty()) { say("Oui ? Dis-moi ce que je dois chercher 🐾", 2500); return }
+        if (WhatsApp.isRequest(request)) { prepareMessage(request); return }
+        val c = Missions.costumeFor(request)
+        if (c != null) startMission(request, c) else askBrain(request, grabber?.active == true)
+    }
+
+    // =================================================================== messages WhatsApp
+
+    private fun prepareMessage(request: String) {
+        abortMission()
+        removeBubble(); removeQuip()
+        if (mode == Mode.GAME) endGame()
+        endMouseGame()
+        if (!WhatsApp.installed(this, WhatsApp.APP) && !WhatsApp.installed(this, WhatsApp.BUSINESS)) {
+            say("Je ne trouve pas WhatsApp sur ce téléphone 😿", 4000); return
+        }
+        if (onFloor()) { mode = Mode.THINK; y = floorY }
+        lastInteraction = now()
+        say("J'écris ton message… ✍️", 30_000)
+        worker.execute {
+            val m = (if (prefs.hasKey()) runCatching { brain.compose(request) }.getOrNull() else null)
+                ?: WhatsApp.parseLocally(request)
+            val found = if (m.text.isBlank()) emptyList() else WhatsApp.find(this, m.to)
+            main.post { showMessage(m, found) }
+        }
+    }
+
+    private fun showMessage(m: Outgoing, found: List<Contact>) {
+        removeQuip()
+        if (mode == Mode.THINK) { mode = Mode.SIT; scheduleIdle(now()) }
+        if (m.text.isBlank()) {
+            say("Je dois écrire quoi ? Dis par exemple « envoie un message à Awa pour lui dire que j'arrive » ✍️", 7000)
+            return
+        }
+        setOverride("present", 4000); setMood(CatView.MOOD_HAPPY, 6000)
+        val note = when {
+            found.isNotEmpty() || m.to.isBlank() -> null
+            !WhatsApp.contactsAllowed(this) -> "Pour que je trouve « ${m.to} » tout seul, autorise les contacts dans PocketCat."
+            else -> "Je ne trouve pas « ${m.to} » dans tes contacts."
+        }
+        fun go(i: Intent) {
+            runCatching { startActivity(i) }
+                .onSuccess { removeBubble() }
+                .onFailure { say("Je n'arrive pas à ouvrir WhatsApp 😿", 3000) }
+        }
+        showBubble(MessageCard(
+            themed, prefs.catName, sprites.get("present"), cat.collarColor, m, found, note,
+            onSend = { go(WhatsApp.chat(it, m.text)) },
+            onPick = { go(WhatsApp.pick(this, m.text)) },
+            onClose = { removeBubble() },
+        ).build(), tail = true)
+    }
+
+    private fun startMission(request: String, c: Costume) {
+        removePanel(); removeBubble(); removeQuip()
+        if (mode == Mode.GAME) endGame()
+        endMouseGame(); removeQuip()
+        removeMagic()
+        val mv = MagicView(this, cat.k)
+        costume = c
+        missionResult = null
+        missionShown = false
+        missionQuestion = request
+        overrideFrame = null; shaking = false
+        vx = 0f; vy = 0f; y = floorY                   // un tour de magie suffit pour descendre du plafond
+        cat.facingRight = true; cat.squash = 1f
+        mode = Mode.MISSION
+        magic = mv
+        runCatching { wm.addView(mv, magicParams(mv)) }
+        enter(Phase.ARRIVE)
+        setMood(CatView.MOOD_THINKING, 120_000)
+        lastInteraction = now()
+        val id = ++missionId
+        worker.execute {
+            val r = runCatching { brain.search(request) }.getOrElse {
+                Answer("ERREUR", "Mission interrompue", it.message ?: "Erreur réseau", emptyList(), emptyList(), "perplexe")
+            }
+            main.post { if (id == missionId && mode == Mode.MISSION) missionResult = r }
+        }
+    }
+
+    private fun enter(p: Phase) { phase = p; phaseT0 = now() }
+
+    private fun stepMission(t: Long) {
+        val el = t - phaseT0
+        when (phase) {
+            Phase.ARRIVE -> {
+                if (el > 900 && quip == null) say("Une mission ? Je mène l'enquête 🔍", 2600)
+                if (el > 3400) { removeQuip(); enter(Phase.LEAVE) }
+            }
+            Phase.LEAVE -> if (el > LEAVE_MS + SMOKE_MS) enter(Phase.AWAY)
+            Phase.AWAY -> if (missionResult != null && el > 1200) {
+                val ok = missionResult?.verdict == "TROUVE"
+                setMood(if (ok) CatView.MOOD_HAPPY else CatView.MOOD_WORRIED, 12_000)
+                enter(Phase.BACK)
+            }
+            Phase.BACK -> {
+                if (!missionShown && el > 1900) {
+                    missionShown = true
+                    missionResult?.let { showAnswer(it, missionQuestion) }
+                }
+                // il garde sa tenue tant que la réponse est ouverte, 20 s au plus
+                if (missionShown && (el > 20_000 || (bubble == null && el > 4500))) { finishMission(); return }
+            }
+        }
+        val e = now() - phaseT0
+        // instant où commence le nuage de la phase en cours (LEAVE : après le tour de cape)
+        val puff = when (phase) {
+            Phase.ARRIVE, Phase.BACK -> e
+            Phase.LEAVE -> e - LEAVE_MS
+            Phase.AWAY -> -1L
+        }
+        magic?.let {
+            it.smokeFrame = when {
+                puff < 0 || puff >= SMOKE_MS -> -1
+                puff < 100 -> 0
+                puff < 220 -> 1
+                puff < 500 -> 2
+                else -> 3
+            }
+            it.searching = phase == Phase.AWAY || (phase == Phase.LEAVE && puff > 450) || (phase == Phase.BACK && puff < 220)
+            it.clock = t
+            it.invalidate()
+        }
+        val hidden = when (phase) {
+            Phase.LEAVE -> puff > 260
+            Phase.AWAY -> true
+            Phase.BACK -> puff < 260
+            Phase.ARRIVE -> false
+        }
+        cat.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+    }
+
+    private fun missionFrame(t: Long): String {
+        val el = t - phaseT0
+        fun pick(row: String, vararg until: Int): String {
+            val i = until.indexOfFirst { el < it }
+            return costume.frame(row, if (i < 0) until.size else i)
+        }
+        return when (phase) {
+            // la fumée couvre le chat à 260 ms : c'est là qu'il change de tenue
+            Phase.ARRIVE -> if (el < 260) "sit" else pick("arrive", 1000, 1800, 2600)
+            Phase.LEAVE -> pick("depart", 500, 900, 1250)
+            Phase.AWAY -> costume.frame("depart", 3)
+            Phase.BACK -> if (missionResult?.verdict == "TROUVE") pick("succes", 900, 1700, 2900)
+            else pick("echec", 1100, 2600, 3800)
+        }
+    }
+
+    private fun finishMission() {
+        if (mode != Mode.MISSION) return
+        abortMission()
+        setOverride("happy", 1200)
+    }
+
+    /** Arrête la mission et ignore une réponse qui arriverait plus tard. */
+    private fun abortMission() {
+        missionId++
+        removeMagic()
+        if (mode != Mode.MISSION) return
+        cat.visibility = View.VISIBLE
+        moodUntil = 0L
+        mode = Mode.SIT; y = floorY
+        scheduleIdle(now())
+    }
+
+    private fun magicParams(mv: MagicView) = overlayParams(
+        mv.side, mv.side,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        // centré sur le chat debout (≈ 275 px de sprite de haut)
+        x = (this@CatService.x + cat.viewWidth / 2f - mv.side / 2f).toInt()
+        y = (this@CatService.y + cat.viewHeight - 140f * cat.k - mv.side / 2f).toInt()
+    }
+
+    private fun placeMagic() { magic?.let { runCatching { wm.updateViewLayout(it, magicParams(it)) } } }
+
+    private fun removeMagic() {
+        magic?.let { runCatching { wm.removeView(it) } }
+        magic = null
+    }
+
     // =================================================================== panneau de questions
 
     private fun showPanel() {
@@ -947,7 +1240,14 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             setTextColor(Color.DKGRAY)
         }
 
-        fun ask(q: String) { removePanel(); askBrain(q, screenBox.isChecked) }
+        fun ask(q: String) {
+            val request = Missions.stripWake(q, prefs.catName)
+            if (request.isEmpty()) return
+            removePanel()
+            if (WhatsApp.isRequest(request)) { prepareMessage(request); return }
+            val c2 = Missions.costumeFor(request)
+            if (c2 != null) startMission(request, c2) else askBrain(request, screenBox.isChecked)
+        }
 
         val quick = LinearLayout(c).apply { setPadding(0, c.dp(10), 0, c.dp(6)) }
         listOf(
@@ -978,8 +1278,16 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         val send = { val q = input.text.toString().trim(); if (q.isNotEmpty()) ask(q) }
         input.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { send(); true } else false }
         inputRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+        inputRow.addView(c.chip("🎙️") { removePanel(); listen() },
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
         inputRow.addView(c.chip("➤", Color.parseColor("#7C3AED"), Color.WHITE) { send() },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
+        root.addView(c.chip("🕵️ Mission : trouve-moi…", Color.parseColor("#F5E6D3"), Color.parseColor("#6B3F1D")) {
+            input.setText("Trouve-moi ")
+            input.setSelection(input.text.length)
+            input.requestFocus()
+            getSystemService(InputMethodManager::class.java)?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = c.dp(8) })
         root.addView(inputRow)
         root.addView(screenBox)
 
@@ -1041,6 +1349,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     // =================================================================== cerveau
 
     private fun askBrain(question: String, useScreen: Boolean) {
+        abortMission()
         removeBubble(); removeQuip()
         if (mode == Mode.GAME) endGame()
         endMouseGame()
@@ -1177,89 +1486,78 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             "perplexe" -> "confused" to CatView.MOOD_THINKING
             else -> "present" to CatView.MOOD_HAPPY
         }
-        setOverride(frame, 4000); setMood(color, 6000)
+        if (mode != Mode.MISSION) { setOverride(frame, 4000); setMood(color, 6000) }
         if (a.mood == "panique") haptic(strong = true)
 
-        val c = themed
-        val st = Verdicts.style(a.verdict)
-        val box = LinearLayout(c).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(c.dp(16), c.dp(14), c.dp(16), c.dp(12))
-            background = c.rounded(Color.WHITE, 20, st.color)
-            elevation = c.dp(8).toFloat()
-        }
-        val head = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(c).apply {
-            text = "${st.emoji} ${st.label}"
-            textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
-            setPadding(c.dp(10), c.dp(4), c.dp(10), c.dp(4))
-            background = c.rounded(st.color, 12)
-        })
-        head.addView(View(c), LinearLayout.LayoutParams(0, 1, 1f))
-        head.addView(TextView(c).apply {
-            text = "✕"; textSize = 18f; setTextColor(Color.GRAY); setPadding(c.dp(12), 0, 0, 0)
-            setOnClickListener { removeBubble() }
-        })
-        box.addView(head)
-
-        val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
-        if (a.title.isNotBlank()) body.addView(TextView(c).apply {
-            text = a.title; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.BLACK)
-            setPadding(0, c.dp(8), 0, 0)
-        })
-        body.addView(TextView(c).apply {
-            text = a.text; textSize = 15f; setTextColor(Color.parseColor("#1F2937"))
-            setLineSpacing(0f, 1.15f); setPadding(0, c.dp(6), 0, 0)
-            setTextIsSelectable(false)
-        })
-        a.clues.forEach { clue ->
-            body.addView(TextView(c).apply {
-                text = "• $clue"; textSize = 13.5f; setTextColor(Color.parseColor("#4B5563")); setPadding(0, c.dp(4), 0, 0)
-            })
-        }
-        if (a.sources.isNotEmpty()) {
-            body.addView(TextView(c).apply {
-                text = "Sources"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.GRAY); setPadding(0, c.dp(10), 0, c.dp(2))
-            })
-            a.sources.forEach { (title, url) ->
-                body.addView(TextView(c).apply {
-                    text = "🔗 ${title.ifBlank { Uri.parse(url).host ?: url }}"
-                    textSize = 13.5f; setTextColor(Color.parseColor("#2563EB")); setPadding(0, c.dp(3), 0, c.dp(3))
-                    setOnClickListener { openUrl(url) }
-                })
+        val retry = if (a.verdict == "ERREUR" && question.isNotBlank()) ({
+            removeBubble()
+            val again = Missions.costumeFor(question)
+            if (again != null) startMission(question, again) else askBrain(question, grabber?.active == true)
+        }) else null
+        val face = sprites.get(if (mode == Mode.MISSION) costume.frame(if (a.verdict == "TROUVE") "succes" else "echec", 1) else frame)
+        showBubble(AnswerCard(themed, a, prefs.catName, face, cat.collarColor, (screenH * 0.34f).toInt(), object : AnswerCard.Actions {
+            override fun close() = removeBubble()
+            override fun open(url: String) = openUrl(url)
+            override fun again() { removeBubble(); showPanel() }
+            override fun retry() = retry
+            override fun copy() {
+                val clip = buildString {
+                    append(listOf(a.key, a.title, a.text).filter { it.isNotBlank() }.joinToString("\n"))
+                    a.sources.forEach { append("\n${it.second}") }
+                }
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("PocketCat", clip))
+                say("Copié 📋", 1000)
             }
-        }
-        box.addView(MaxHeightScrollView(c, (screenH * 0.45f).toInt()).apply { addView(body) })
-
-        val actions = LinearLayout(c).apply { setPadding(0, c.dp(10), 0, 0) }
-        actions.addView(c.chip("📋 Copier") {
-            val clip = buildString {
-                append("${st.label} — ${a.title}\n${a.text}")
-                a.sources.forEach { append("\n${it.second}") }
-            }
-            getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("PocketCat", clip))
-            say("Copié 📋", 1000)
-        })
-        actions.addView(c.chip("💬 Autre question") { removeBubble(); showPanel() },
-            LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
-        if (a.verdict == "ERREUR" && question.isNotBlank()) actions.addView(c.chip("↻ Réessayer") { removeBubble(); askBrain(question, grabber?.active == true) },
-            LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(8) })
-        box.addView(actions)
-
-        showBubble(box)
+        }).build(), tail = true)
     }
 
-    private fun showBubble(content: View) {
+    /** [tail] : la carte sort du chat, comme une bulle de BD, quand il est au sol. Sinon elle s'affiche en haut. */
+    private fun showBubble(content: View, tail: Boolean = false) {
         if (destroyed) return
         removeBubble()
-        val wrapper = LinearLayout(themed).apply { setPadding(dp(10), 0, dp(10), 0); addView(content, LinearLayout.LayoutParams(-1, -2)) }
+        removeQuip()
+        val c = themed
+        val head = y + cat.viewHeight - 292f * cat.k           // au-dessus de la tête : chat debout ≈ 285 px de sprite
+        val low = tail && surface() == Surface.FLOOR && mode != Mode.FALL
+        val wrapper = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            clipToPadding = false; clipChildren = false
+            setPadding(dp(12), dp(12), dp(12), if (low) 0 else dp(16))     // place pour l'ombre
+            addView(content, LinearLayout.LayoutParams(-1, -2))
+            if (low) addView(TailView(c), LinearLayout.LayoutParams(dp(26), dp(14)).apply {
+                val center = this@CatService.x + cat.viewWidth / 2f
+                leftMargin = (center - dp(12) - dp(13)).toInt().coerceIn(dp(24), (screenW - dp(24 + 24 + 26)).coerceAtLeast(dp(24)))
+                topMargin = -dp(1)
+            })
+        }
         val params = overlayParams(
             WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        ).apply { gravity = Gravity.TOP; y = (topY + dp(12)).toInt() }
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        )
+        params.gravity = Gravity.TOP or Gravity.START
+        params.y = if (low) {
+            wrapper.measure(
+                View.MeasureSpec.makeMeasureSpec(screenW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            (head - wrapper.measuredHeight).toInt().coerceAtLeast(topY.toInt())
+        } else (topY + dp(4)).toInt()
+        // « Voir les détails » agrandit la carte : elle doit monter, pas recouvrir le chat
+        if (low) wrapper.addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ ->
+            val ny = (head - (bottom - top)).toInt().coerceAtLeast(topY.toInt())
+            if (ny != params.y && bubble === v) {
+                params.y = ny
+                v.post { if (bubble === v) runCatching { wm.updateViewLayout(v, params) } }
+            }
+        }
         wm.addView(wrapper, params)
         bubble = wrapper
+        content.apply {                                     // elle « pousse » depuis le chat
+            alpha = 0f; scaleX = 0.92f; scaleY = 0.92f
+            pivotX = this@CatService.x + cat.viewWidth / 2f; pivotY = if (low) measuredHeight.toFloat() else 0f
+            animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(OvershootInterpolator(1.4f)).start()
+        }
     }
 
     private fun removeBubble() {
@@ -1281,6 +1579,8 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         if (mode == Mode.SLEEP) mode = Mode.SIT
         val suspicious = m.score >= 2
         if (mode == Mode.SIT || mode == Mode.WALK) { mode = Mode.FALL; vy = -1500f }
+        if (mode == Mode.MISSION && !suspicious) return       // pas de distraction en mission
+        if (mode == Mode.MISSION) abortMission()              // une arnaque passe avant tout
         setOverride(if (suspicious) "panic" else "present", 2500)
         lastInteraction = now()
         if (!suspicious) {
@@ -1406,6 +1706,9 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     companion object {
         const val ACTION_STOP = "com.aalysy.pocketcat.STOP"
         const val ACTION_RELOAD = "com.aalysy.pocketcat.RELOAD"
+        const val ACTION_VOICE = "com.aalysy.pocketcat.VOICE"
+        private const val LEAVE_MS = 1600L         // salut, canne, cape
+        private const val SMOKE_MS = 720L
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         private const val CHANNEL = "pocketcat"
