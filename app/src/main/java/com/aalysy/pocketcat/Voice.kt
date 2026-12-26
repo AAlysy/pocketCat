@@ -155,7 +155,7 @@ class WakeWord(private val context: Context, private val onWake: () -> Unit, pri
         const val FEATS = 16
         const val EMB = 96
         const val AWAKE_CHUNKS = 25          // on continue 2 s après le dernier bruit
-        const val THRESHOLD = 0.9f
+        const val THRESHOLD = 0.7f
     }
 }
 
