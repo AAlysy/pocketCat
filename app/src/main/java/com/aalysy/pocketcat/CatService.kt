@@ -280,7 +280,13 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             }.isSuccess
             if (micReady) return
         } else micReady = Mic.allowed(this)              // Android 10 : pas de type dédié
-        if (base != 0) startForeground(NOTIF_ID, buildNotification(), base) else startForeground(NOTIF_ID, buildNotification())
+        runCatching {
+            if (base != 0) startForeground(NOTIF_ID, buildNotification(), base) else startForeground(NOTIF_ID, buildNotification())
+        }.onFailure {
+            // Android 14+ peut refuser de redonner le type « partage d'écran » en cours de route : on garde le chat en vie
+            if (!withScreen || Build.VERSION.SDK_INT < 34) throw it
+            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
     }
 
     override fun onDestroy() {
