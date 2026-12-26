@@ -1,5 +1,6 @@
 package com.aalysy.pocketcat
 
+import android.app.KeyguardManager
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
@@ -115,6 +116,24 @@ class DragonWallpaper : WallpaperService() {
             return super.onCommand(action, x, y, z, extras, resultRequested)
         }
 
+        /** Pixel n'est pas lancé : un deuxième toucher le réveille. Passer par l'app est obligatoire pour avoir le micro. */
+        private fun wake(t: Long) {
+            if (getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true) return
+            if (t - askedAt > 4000) {
+                askedAt = t
+                scene.say("Touche-moi encore pour me parler")
+                return
+            }
+            askedAt = 0L
+            runCatching {
+                startActivity(
+                    Intent(this@DragonWallpaper, MainActivity::class.java).setAction(ACTION_WAKE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure { scene.say("Ouvre PocketCat pour me réveiller") }
+        }
+
+        private var askedAt = 0L
+
         private fun tap(x: Float, y: Float) {
             if (!scene.hit(x, y)) return
             val t = System.currentTimeMillis()
@@ -124,7 +143,7 @@ class DragonWallpaper : WallpaperService() {
             scene.poke()
             when {
                 isPreview -> Unit
-                World.onTap == null -> scene.say("Réveille Pixel dans l'app pour me parler")
+                World.onTap == null -> wake(t)
                 double -> World.onDoubleTap?.invoke()
                 else -> main.postDelayed(singleTap, 340)
             }
@@ -132,6 +151,8 @@ class DragonWallpaper : WallpaperService() {
     }
 
     companion object {
+        const val ACTION_WAKE = "com.aalysy.pocketcat.WAKE"
+
         fun isSet(c: Context) =
             WallpaperManager.getInstance(c).wallpaperInfo?.component == ComponentName(c, DragonWallpaper::class.java)
 

@@ -88,6 +88,19 @@ class MainActivity : Activity() {
         provider = prefs.provider
         setContentView(buildUi())
         lightSystemBars()
+        wakeFromDragon(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        wakeFromDragon(intent)
+    }
+
+    /** Réveil demandé en touchant le dragon : on lance Pixel et on rend tout de suite l'écran d'accueil. */
+    private fun wakeFromDragon(i: Intent?) {
+        if (i?.action != DragonWallpaper.ACTION_WAKE) return
+        i.action = null
+        if (CatService.isRunning) moveTaskToBack(true) else launch(withScreen = false)
     }
 
     override fun onResume() {

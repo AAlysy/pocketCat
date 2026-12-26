@@ -139,7 +139,7 @@ class DragonScene(context: Context) {
         when (act) {
             Act.IDLE -> when {
                 hold -> nextIdle = now + 3000
-                tired && now - idleSince > 3000 -> play(Act.NAP)
+                tired && now - idleSince > 12_000 -> play(Act.NAP)
                 nightAmount() == 1f && now - idleSince > 45_000 -> play(Act.NAP)
                 now > nextIdle -> {
                     val since = idleSince
@@ -217,7 +217,7 @@ class DragonScene(context: Context) {
         if (q < 1f && night == 1f) {
             shape.color = Color.argb(230, 255, 250, 225); shape.strokeWidth = 4f
             val px = 120f + q * 620f
-            val py = 1640f + q * 60f
+            val py = 1500f + q * 60f
             c.drawLine(px - 90f, py - 9f, px, py, shape)
         }
     }
@@ -351,10 +351,10 @@ class DragonScene(context: Context) {
     private companion object {
         const val W = 1080f
         const val H = 2400f
-        const val GROUND = 1945f
+        const val GROUND = 1897f                             // au-dessus de la barre « Recherche » de Xiaomi
         const val FIRE_X = 800f
         const val CRATER_X = 755f
-        const val CRATER_Y = 1432f
+        const val CRATER_Y = 1384f
         const val LAND_X = 390f
         const val MIN_X = 190f
         const val MAX_X = 560f

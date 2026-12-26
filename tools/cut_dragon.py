@@ -17,7 +17,7 @@ from cut_sheets import ROOT, SHEETS, bbox
 
 OUT = os.path.join(ROOT, "app", "src", "main", "assets", "dragon")
 W, H = 1080, 2400
-UP = 235              # décor remonté pour que le sol passe entre les icônes et la barre du bas
+UP = 283              # décor remonté pour que le sol passe entre les icônes et la barre du bas
 CREATURE, FIRE = 0.68, 0.62
 LIFE = [["sit", "blink", "yawn", "stretch"], ["walk_0", "walk_1", "walk_2", "walk_3"],
         ["lie", "sleep_0", "sleep_1", "peek"], ["happy", "worried", "surprised", "ear"]]

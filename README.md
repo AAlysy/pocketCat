@@ -39,7 +39,7 @@ Toucher = panneau, double-tap = parler. En mission il s'envole vers le volcan ; 
 
 - `DragonWallpaper` (service Android, 30 images/s, en pause dès que l'accueil n'est plus visible) · `DragonScene` (le jeu et le dessin) ·
   `World` (le lien avec `CatService`) · images : `python tools/cut_dragon.py`
-- Le fond d'écran vit seul, mais la voix et les missions demandent que Pixel soit réveillé dans l'app.
+- Le fond d'écran vit seul. Pour la voix et les missions, Pixel doit être réveillé : touche le dragon deux fois, ou passe par l'app.
 
 ## Messages WhatsApp
 
