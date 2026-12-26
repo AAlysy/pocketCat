@@ -110,6 +110,7 @@ class MainActivity : Activity() {
         column.addView(hero())
         column.addView(quickActions())
         column.addView(voiceCard())
+        column.addView(wallpaperCard())
         contactsCard = contactsCard()
         column.addView(contactsCard)
         column.addView(checklist())
@@ -187,6 +188,29 @@ class MainActivity : Activity() {
         return wrap(row)
     }
 
+    private lateinit var wallpaperText: TextView
+    private lateinit var wallpaperButton: TextView
+
+    private fun wallpaperCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.dragon_thumb)
+            background = rounded(Color.BLACK, 16); clipToOutline = true
+        }, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("Le dragon du volcan", 16f, bold = true, color = INK))
+        wallpaperText = text("", 12.5f, color = MUTED)
+        col.addView(wallpaperText)
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        wallpaperButton = chip("Installer", ACCENT, Color.WHITE) {
+            runCatching { startActivity(DragonWallpaper.chooser(this)) }.onFailure {
+                Toast.makeText(this, "Ouvre Réglages → Fond d'écran → Fonds animés → Le dragon du volcan", Toast.LENGTH_LONG).show()
+            }
+        }
+        row.addView(wallpaperButton, LinearLayout.LayoutParams(-2, -2))
+        return wrap(row)
+    }
+
     private lateinit var contactsCard: View
 
     /** Affichée seulement tant que les contacts ne sont pas autorisés. */
@@ -234,6 +258,10 @@ class MainActivity : Activity() {
     }
 
     private fun renderVoice() {
+        val dragon = runCatching { DragonWallpaper.isSet(this) }.getOrDefault(false)
+        wallpaperText.text = if (dragon) "Il vit sur ton écran d'accueil. Touche-le, ou double-tape pour lui parler."
+        else "Un fond d'écran vivant qui t'écoute et part en mission."
+        wallpaperButton.visibility = if (dragon) View.GONE else View.VISIBLE
         contactsCard.visibility = if (WhatsApp.contactsAllowed(this)) View.GONE else View.VISIBLE
         val on = voiceOn()
         voiceText.text = if (on) "Dis « Hey Pixel », attends son « Oui ? », puis parle. Écoute sur le téléphone, écran allumé seulement."

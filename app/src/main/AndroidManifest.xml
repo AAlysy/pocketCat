@@ -16,6 +16,8 @@
     <!-- « Envoie un message à Maman » : retrouver le contact, sur le téléphone uniquement. Facultatif. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
+
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
@@ -72,6 +74,20 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Fond d'écran vivant : dessiné seulement quand l'écran d'accueil est visible -->
+        <service
+            android:name=".DragonWallpaper"
+            android:exported="true"
+            android:label="@string/dragon_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/dragon_wallpaper" />
+        </service>
 
         <!-- Le chat qui flotte. mediaProjection quand l'écran est partagé,
              specialUse sinon (mode « chat seul », sans lecture d'écran). -->
