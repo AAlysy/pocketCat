@@ -330,7 +330,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         val filter = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_SCREEN_ON) }
         registerReceiver(screenReceiver, filter)
         CatBus.onMessage = { msg -> main.post { onMessage(msg) } }
-        World.onTap = { if (panel != null) removePanel() else if (now() - panelClosedAt > 350 && !speech.listening && mode != Mode.MISSION) showPanel() }
+        World.onTap = { if (panel != null) removePanel() else if (now() - panelClosedAt > 900 && !speech.listening && mode != Mode.MISSION) showPanel() }
         World.onDoubleTap = { if (!speech.listening && mode != Mode.MISSION) listen() }
         resumeLoop()
         main.postDelayed({ say("Coucou ! Touche-moi pour me demander quelque chose 🐾", 4000) }, 900)
