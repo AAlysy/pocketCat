@@ -109,6 +109,7 @@ class MainActivity : Activity() {
         }
         column.addView(hero())
         column.addView(quickActions())
+        column.addView(voiceCard())
         column.addView(checklist())
         column.addView(brainSettings())
         column.addView(catSettings())
@@ -165,6 +166,55 @@ class MainActivity : Activity() {
         secondaryButton = flatButton("") { onSecondaryButton() }
         card.addView(secondaryButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(6) })
         return card
+    }
+
+    private lateinit var voiceText: TextView
+    private lateinit var voiceButton: TextView
+
+    /** « Hey Pixel » : le micro n'est demandé que si on l'active ici. */
+    private fun voiceCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(text("🎙️", 24f))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("« Hey Pixel »", 16f, bold = true, color = INK))
+        voiceText = text("", 12.5f, color = MUTED)
+        col.addView(voiceText)
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        voiceButton = chip("", ACCENT, Color.WHITE) { toggleVoice() }
+        row.addView(voiceButton, LinearLayout.LayoutParams(-2, -2))
+        return wrap(row)
+    }
+
+    private fun toggleVoice() {
+        if (voiceOn()) { prefs.wakeWord = false; applyVoice(); return }
+        prefs.wakeWord = true
+        if (Mic.allowed(this)) { applyVoice(); return }
+        if (micAsked && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            // refusé définitivement : Android n'affiche plus la demande
+            Toast.makeText(this, "Autorisations → Microphone → Autoriser", Toast.LENGTH_LONG).show()
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        } else { micAsked = true; requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC) }
+    }
+
+    private var micAsked = false
+    private fun voiceOn() = prefs.wakeWord && Mic.allowed(this)
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (code == REQ_MIC) applyVoice()
+    }
+
+    private fun applyVoice() {
+        renderVoice()
+        if (CatService.isRunning) startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_VOICE))
+    }
+
+    private fun renderVoice() {
+        val on = voiceOn()
+        voiceText.text = if (on) "Dis « Hey Pixel », attends son « Oui ? », puis parle. Écoute sur le téléphone, écran allumé seulement."
+        else "Appelle-le à la voix, sans toucher l'écran."
+        voiceButton.text = if (on) "Désactiver" else "Activer"
+        voiceButton.background = rounded(if (on) Color.parseColor("#64748B") else ACCENT, 18)
     }
 
     private fun quickActions(): View {
@@ -288,6 +338,7 @@ class MainActivity : Activity() {
         mainButton.text = if (running) "Ranger ${prefs.catName}" else "▶  Réveiller ${prefs.catName}"
         mainButton.background = rounded(if (running) Color.parseColor("#64748B") else ACCENT, 18)
         secondaryButton.text = if (running) "Relancer avec la lecture d'écran" else "Sans lecture d'écran"
+        renderVoice()
         renderChecklist()
     }
 
@@ -558,6 +609,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_CAPTURE = 7
+        private const val REQ_MIC = 8
         private val ACCENT = Color.parseColor("#7C3AED")
         private val ACCENT_DARK = Color.parseColor("#5B21B6")
         private val INK = Color.parseColor("#1E1B2E")

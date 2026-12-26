@@ -11,8 +11,9 @@ android {
         applicationId = "com.aalysy.pocketcat"
         minSdk = 29          // Android 10 : MediaProjection en foreground service
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.3.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }   // téléphones réels seulement
     }
 
     // Deux éditions :
@@ -64,4 +65,6 @@ dependencies {
     // ou une capture sans qu'on ait à toucher le message suspect. Version « Google Play services » :
     // le modèle est téléchargé une fois par le téléphone au lieu d'alourdir l'APK de ~55 Mo.
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    // « Hey Pixel » : fait tourner le petit modèle de détection sur le téléphone
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 }

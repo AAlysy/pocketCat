@@ -17,6 +17,7 @@ data class Answer(
     val clues: List<String>,
     val sources: List<Pair<String, String>>,   // (titre, url)
     val mood: String,
+    val key: String = "",                      // résultat en un coup d'œil, affiché en grand
 )
 
 class BrainException(message: String) : Exception(message)
@@ -90,14 +91,14 @@ Règles :
   crypto « garantie », faux concours, célébrité qui recommande un placement (souvent deepfake), demande de code ou de paiement.
 - Image ou vidéo générée par IA : donne des indices concrets, et reste prudent (INCERTAIN si tu n'es pas sûr).
 - Si la question n'est pas une vérification (« c'est quoi ? », « explique »), verdict INFO.
-- Réponds dans la langue de la question (français par défaut). Court : 2 à 4 phrases.
+- Réponds dans la langue de la question (français par défaut). Très court : la réponse s'affiche dans une petite carte.
 
 Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {
   "verdict": "INFO | VRAI | FAUX | TROMPEUR | ARNAQUE | PUB | SATIRE | IA | INCERTAIN",
   "titre": "8 mots maximum",
-  "reponse": "2 à 4 phrases",
-  "indices": ["3 indices concrets maximum"],
+  "reponse": "1 à 3 phrases courtes, 45 mots maximum",
+  "indices": ["3 indices concrets maximum, 14 mots chacun"],
   "sources": [{"titre": "…", "url": "https://…"}],
   "humeur": "content | inquiet | panique | perplexe"
 }
@@ -120,13 +121,16 @@ Règles :
 - Rien de fiable ? Dis-le franchement : verdict RIEN, et propose une piste.
 - N'écarte pas un site trop beau pour être vrai en silence : préviens si une offre semble être une arnaque.
 - N'invente jamais d'URL.
+- Réponds seulement à la dernière demande. Ne reviens pas sur les demandes précédentes.
+- La réponse s'affiche dans une petite carte sur un téléphone : va droit au but, sans remplissage.
 
 Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 {
   "verdict": "TROUVE | RIEN",
-  "titre": "le meilleur résultat, 8 mots maximum",
-  "reponse": "2 à 4 phrases",
-  "indices": ["3 options ou détails utiles maximum"],
+  "cle": "le résultat en un coup d'œil, 22 caractères maximum (prix, nombre, date, nom), sinon chaîne vide",
+  "titre": "ce que c'est, 7 mots maximum, sans répéter cle",
+  "reponse": "1 ou 2 phrases courtes, 35 mots maximum",
+  "indices": ["2 ou 3 détails utiles, 14 mots maximum chacun"],
   "sources": [{"titre": "…", "url": "https://…"}],
   "vol": "seulement pour un billet d'avion : la recherche en anglais, ex. flights from Paris to Dakar on 2027-02-10, sinon chaîne vide",
   "humeur": "content | perplexe"
@@ -155,7 +159,7 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 
         val body = JSONObject()
             .put("model", prefs.anthropicModel)
-            .put("max_tokens", 1500)
+            .put("max_tokens", 4000)
             .put("system", system)
             .put("messages", messages)
         if (prefs.webSearch) body.put(
@@ -166,8 +170,8 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 
         val text = StringBuilder()
         val citations = LinkedHashMap<String, String>()   // url -> titre
-        // Avec un outil serveur, l'API peut rendre la main (pause_turn) : on relance une fois.
-        repeat(2) {
+        // Avec un outil serveur, l'API peut rendre la main (pause_turn) : on relance jusqu'à la réponse.
+        repeat(5) {
             val res = post(
                 "https://api.anthropic.com/v1/messages", body,
                 mapOf("x-api-key" to prefs.anthropicKey, "anthropic-version" to "2023-06-01")
@@ -185,12 +189,16 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
                     }
                 }
             }
-            if (res.optString("stop_reason") != "pause_turn") {
+            val stop = res.optString("stop_reason")
+            if (stop != "pause_turn") {
+                // Sans ça, une réponse coupée ou vide s'affichait comme « Je n'ai rien compris »
+                if (text.isBlank() || stop == "max_tokens") throw BrainException("Ma recherche a été coupée avant la fin. Réessaie, ou demande plus précis.")
                 return text.toString() to citations.map { (u, t) -> t to u }
             }
             messages.put(JSONObject().put("role", "assistant").put("content", blocks))
             body.put("messages", messages)
         }
+        if (text.isBlank()) throw BrainException("Ma recherche prend trop de temps. Réessaie, ou demande plus précis.")
         return text.toString() to citations.map { (u, t) -> t to u }
     }
 
@@ -278,6 +286,7 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
             clues = clues.filter { it.isNotBlank() }.take(3),
             sources = allSources,
             mood = json.optString("humeur", "content"),
+            key = json.optString("cle").trim().takeIf { it.length <= 32 && it != "null" }.orEmpty(),
         )
     }
 }
