@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+  pull_request:          # vérifie la compilation, sans publier de release
   workflow_dispatch:
 
 permissions:
@@ -41,6 +42,7 @@ jobs:
 
       # Téléchargeable directement depuis le téléphone : onglet Releases
       - uses: softprops/action-gh-release@v2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
           name: PocketCat build ${{ github.run_number }}

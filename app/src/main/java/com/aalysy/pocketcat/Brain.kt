@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -36,6 +37,34 @@ class Brain(private val prefs: Prefs) {
         history.addLast(question to answer.text)
         while (history.size > 4) history.removeFirst()
         return answer
+    }
+
+    /** Mission : cherche sur le web et rapporte un résultat. Verdict TROUVE ou RIEN. */
+    fun search(request: String): Answer {
+        if (!prefs.hasKey()) throw BrainException("Il me faut une clé API : ouvre PocketCat > Réglages.")
+        if (prefs.provider != Prefs.PROVIDER_ANTHROPIC || !prefs.webSearch) throw BrainException(
+            "Pour partir en mission, il me faut Claude avec la recherche web : active-les dans PocketCat > Réglages."
+        )
+        val (raw, citations) = askAnthropic(request, null, searchPrompt(), maxSearches = 5)
+        val a = parse(raw, citations)
+        val found = a.verdict == "TROUVE"
+        val flight = flightQuery(raw)
+        history.addLast(request to a.text)          // pour pouvoir enchaîner : « et en février ? »
+        while (history.size > 4) history.removeFirst()
+        return a.copy(
+            verdict = if (found) "TROUVE" else "RIEN",
+            sources = (listOfNotNull(flight) + a.sources).take(5),
+            mood = if (found) "content" else "perplexe",
+        )
+    }
+
+    /** Les prix d'avion bougent sans arrêt : on donne toujours un lien vers la recherche en direct. */
+    private fun flightQuery(raw: String): Pair<String, String>? {
+        val q = runCatching { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).optString("vol") }
+            .getOrNull()?.trim().orEmpty()
+        if (q.isEmpty() || q == "null") return null
+        return "Voir les prix en direct (Google Flights)" to
+            "https://www.google.com/travel/flights?hl=fr&curr=EUR&q=" + URLEncoder.encode(q, "UTF-8")
     }
 
     fun forget() = history.clear()
@@ -76,9 +105,40 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
 """.trimIndent()
     }
 
+    private fun searchPrompt(): String {
+        val today = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE).format(Date())
+        return """
+Tu es ${prefs.catName}, un petit chat détective. On est le $today. Ton humain t'envoie chercher quelque chose sur le web.
+Tu le tutoies, ton ton est complice, mais tu es rigoureux.
+
+Règles :
+- Cherche vraiment sur le web avant de répondre, puis compare ce que tu trouves.
+- N'annonce un prix, un horaire ou une disponibilité que si tu l'as lu dans une source, et dis d'où il vient.
+  N'invente et n'estime jamais un prix. Précise qu'il peut avoir changé.
+- S'il manque une information (dates, ville de départ, budget), ne bloque pas : donne ce que tu as trouvé
+  et dis ce qu'il faut préciser.
+- Rien de fiable ? Dis-le franchement : verdict RIEN, et propose une piste.
+- N'écarte pas un site trop beau pour être vrai en silence : préviens si une offre semble être une arnaque.
+- N'invente jamais d'URL.
+
+Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
+{
+  "verdict": "TROUVE | RIEN",
+  "titre": "le meilleur résultat, 8 mots maximum",
+  "reponse": "2 à 4 phrases",
+  "indices": ["3 options ou détails utiles maximum"],
+  "sources": [{"titre": "…", "url": "https://…"}],
+  "vol": "seulement pour un billet d'avion : la recherche en anglais, ex. flights from Paris to Dakar on 2027-02-10, sinon chaîne vide",
+  "humeur": "content | perplexe"
+}
+""".trimIndent()
+    }
+
     // ---------------------------------------------------------------- Anthropic
 
-    private fun askAnthropic(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
+    private fun askAnthropic(
+        question: String, img: String?, system: String = systemPrompt(), maxSearches: Int = 3,
+    ): Pair<String, List<Pair<String, String>>> {
         val messages = JSONArray()
         history.forEach { (q, a) ->
             messages.put(JSONObject().put("role", "user").put("content", q))
@@ -96,11 +156,11 @@ humeur : content si tout va bien, inquiet si trompeur/pub déguisée, panique si
         val body = JSONObject()
             .put("model", prefs.anthropicModel)
             .put("max_tokens", 1500)
-            .put("system", systemPrompt())
+            .put("system", system)
             .put("messages", messages)
         if (prefs.webSearch) body.put(
             "tools", JSONArray().put(
-                JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", 3)
+                JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", maxSearches)
             )
         )
 

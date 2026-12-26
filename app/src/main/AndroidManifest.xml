@@ -57,6 +57,14 @@
             </intent-filter>
         </activity>
 
+        <!-- Dictée : fenêtre transparente, le temps d'écouter la demande -->
+        <activity
+            android:name=".VoiceActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Le chat qui flotte. mediaProjection quand l'écran est partagé,
              specialUse sinon (mode « chat seul », sans lecture d'écran). -->
         <service
