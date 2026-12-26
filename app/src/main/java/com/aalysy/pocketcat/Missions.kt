@@ -47,7 +47,7 @@ object Missions {
         return if (SEARCH.containsMatchIn(p) || CHEAPEST.containsMatchIn(p)) Costume.DETECTIVE else null
     }
 
-    private fun plain(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
+    fun plain(s: String) = Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}"), "").replace('’', '\'').trim()
 }
 

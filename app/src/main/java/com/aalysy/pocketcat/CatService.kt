@@ -1024,8 +1024,56 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     private fun onSpoken(said: String) {
         val request = Missions.stripWake(said, prefs.catName)
         if (request.isEmpty()) { say("Oui ? Dis-moi ce que je dois chercher 🐾", 2500); return }
+        if (WhatsApp.isRequest(request)) { prepareMessage(request); return }
         val c = Missions.costumeFor(request)
         if (c != null) startMission(request, c) else askBrain(request, grabber?.active == true)
+    }
+
+    // =================================================================== messages WhatsApp
+
+    private fun prepareMessage(request: String) {
+        abortMission()
+        removeBubble(); removeQuip()
+        if (mode == Mode.GAME) endGame()
+        endMouseGame()
+        if (!WhatsApp.installed(this, WhatsApp.APP) && !WhatsApp.installed(this, WhatsApp.BUSINESS)) {
+            say("Je ne trouve pas WhatsApp sur ce téléphone 😿", 4000); return
+        }
+        if (onFloor()) { mode = Mode.THINK; y = floorY }
+        lastInteraction = now()
+        say("J'écris ton message… ✍️", 30_000)
+        worker.execute {
+            val m = (if (prefs.hasKey()) runCatching { brain.compose(request) }.getOrNull() else null)
+                ?: WhatsApp.parseLocally(request)
+            val found = if (m.text.isBlank()) emptyList() else WhatsApp.find(this, m.to)
+            main.post { showMessage(m, found) }
+        }
+    }
+
+    private fun showMessage(m: Outgoing, found: List<Contact>) {
+        removeQuip()
+        if (mode == Mode.THINK) { mode = Mode.SIT; scheduleIdle(now()) }
+        if (m.text.isBlank()) {
+            say("Je dois écrire quoi ? Dis par exemple « envoie un message à Awa pour lui dire que j'arrive » ✍️", 7000)
+            return
+        }
+        setOverride("present", 4000); setMood(CatView.MOOD_HAPPY, 6000)
+        val note = when {
+            found.isNotEmpty() || m.to.isBlank() -> null
+            !WhatsApp.contactsAllowed(this) -> "Pour que je trouve « ${m.to} » tout seul, autorise les contacts dans PocketCat."
+            else -> "Je ne trouve pas « ${m.to} » dans tes contacts."
+        }
+        fun go(i: Intent) {
+            runCatching { startActivity(i) }
+                .onSuccess { removeBubble() }
+                .onFailure { say("Je n'arrive pas à ouvrir WhatsApp 😿", 3000) }
+        }
+        showBubble(MessageCard(
+            themed, prefs.catName, sprites.get("present"), cat.collarColor, m, found, note,
+            onSend = { go(WhatsApp.chat(it, m.text)) },
+            onPick = { go(WhatsApp.pick(this, m.text)) },
+            onClose = { removeBubble() },
+        ).build(), tail = true)
     }
 
     private fun startMission(request: String, c: Costume) {
@@ -1196,6 +1244,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             val request = Missions.stripWake(q, prefs.catName)
             if (request.isEmpty()) return
             removePanel()
+            if (WhatsApp.isRequest(request)) { prepareMessage(request); return }
             val c2 = Missions.costumeFor(request)
             if (c2 != null) startMission(request, c2) else askBrain(request, screenBox.isChecked)
         }

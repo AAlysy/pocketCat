@@ -40,6 +40,24 @@ class Brain(private val prefs: Prefs) {
         return answer
     }
 
+    /** Rédige un message à envoyer. Seule la phrase dictée part à l'IA, jamais la liste des contacts. */
+    fun compose(request: String): Outgoing {
+        val system = """
+Ton humain te demande d'envoyer un message à quelqu'un. Sa phrase vient souvent de la voix, avec des erreurs de transcription.
+Sépare le destinataire et le message, puis écris le message comme si c'était lui qui parlait au destinataire.
+- « dis à Awa que je suis en retard » → destinataire « Awa », message « Je suis en retard ».
+- « demande à Paul s'il vient » → « Tu viens ? »
+- N'ajoute aucune information, promesse, formule ou emoji qu'il n'a pas demandés. Garde son ton. Corrige l'orthographe.
+- Destinataire : seulement le nom dit, tel quel, sans « à » ni « WhatsApp ». Chaîne vide s'il n'est pas dit.
+- Message : chaîne vide s'il n'a pas dit quoi écrire.
+Réponds UNIQUEMENT avec un objet JSON : {"destinataire": "…", "message": "…"}
+""".trimIndent()
+        val raw = if (prefs.provider == Prefs.PROVIDER_MISTRAL) askMistral(request, null, system, withHistory = false).first
+        else askAnthropic(request, null, system, maxSearches = 0, withHistory = false).first
+        val o = JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1))
+        return Outgoing(o.optString("destinataire").trim(), o.optString("message").trim())
+    }
+
     /** Mission : cherche sur le web et rapporte un résultat. Verdict TROUVE ou RIEN. */
     fun search(request: String): Answer {
         if (!prefs.hasKey()) throw BrainException("Il me faut une clé API : ouvre PocketCat > Réglages.")
@@ -150,9 +168,10 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 
     private fun askAnthropic(
         question: String, img: String?, system: String = systemPrompt(), maxSearches: Int = 3,
+        withHistory: Boolean = true,
     ): Pair<String, List<Pair<String, String>>> {
         val messages = JSONArray()
-        history.forEach { (q, a) ->
+        if (withHistory) history.forEach { (q, a) ->
             messages.put(JSONObject().put("role", "user").put("content", q))
             messages.put(JSONObject().put("role", "assistant").put("content", a))
         }
@@ -170,7 +189,7 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
             .put("max_tokens", 4000)
             .put("system", system)
             .put("messages", messages)
-        if (prefs.webSearch) body.put(
+        if (prefs.webSearch && maxSearches > 0) body.put(
             "tools", JSONArray().put(
                 JSONObject().put("type", "web_search_20250305").put("name", "web_search").put("max_uses", maxSearches)
             )
@@ -212,9 +231,11 @@ Réponds UNIQUEMENT avec un objet JSON, sans texte autour :
 
     // ---------------------------------------------------------------- Mistral
 
-    private fun askMistral(question: String, img: String?): Pair<String, List<Pair<String, String>>> {
-        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt()))
-        history.forEach { (q, a) ->
+    private fun askMistral(
+        question: String, img: String?, system: String = systemPrompt(), withHistory: Boolean = true,
+    ): Pair<String, List<Pair<String, String>>> {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+        if (withHistory) history.forEach { (q, a) ->
             messages.put(JSONObject().put("role", "user").put("content", q))
             messages.put(JSONObject().put("role", "assistant").put("content", a))
         }

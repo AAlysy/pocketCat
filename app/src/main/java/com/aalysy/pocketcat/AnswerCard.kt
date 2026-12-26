@@ -171,7 +171,7 @@ class AnswerCard(
 }
 
 /** La tête du chat dans une pastille ronde, avec la tenue et l'humeur du moment. */
-private class FaceView(c: Context, private val f: Sprites.Frame, collar: Int, private val bg: Int) : View(c) {
+class FaceView(c: Context, private val f: Sprites.Frame, collar: Int, private val bg: Int) : View(c) {
     private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val cp = Paint(p).apply { colorFilter = PorterDuffColorFilter(collar, PorterDuff.Mode.SRC_IN) }
     private val src = f.body.let { b ->                       // carré centré sur la tête, en haut du sprite

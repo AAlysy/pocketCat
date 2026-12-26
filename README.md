@@ -31,6 +31,15 @@ Demande-lui de chercher quelque chose (« Trouve-moi le meilleur billet pour Dak
 - **Nouvelle tenue** : planche 4 x 4 sur fond vert dans `tools/sheets/`, son nom dans `tools/cut_costume.py`
   (`python tools/cut_costume.py` crée les 5 pelages), puis une entrée dans `Costume` et sa règle dans `Missions.costumeFor`.
 
+## Messages WhatsApp
+
+« Hey Pixel… envoie un message à Awa pour lui dire que j'arrive » : il rédige, retrouve le contact, montre une carte de
+relecture, puis ouvre la conversation avec le texte déjà écrit. **C'est toi qui appuies sur Envoyer.**
+
+- Seule la phrase dictée part à l'IA. Les contacts sont lus sur le téléphone (autorisation facultative : sans elle, on choisit dans WhatsApp).
+- Plusieurs contacts possibles : il demande lequel, il ne devine jamais.
+- Pas d'envoi automatique : aucun moyen officiel depuis un compte WhatsApp personnel (`WhatsApp.kt`).
+
 ## Anti-arnaque (v0.2)
 
 - **Partager vers PocketCat** : depuis WhatsApp, SMS, Gmail, Facebook… *Partager → Vérifier avec PocketCat*
