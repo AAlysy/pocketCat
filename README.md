@@ -31,6 +31,18 @@ Demande-lui de chercher quelque chose (« Trouve-moi le meilleur billet pour Dak
 - **Nouvelle tenue** : planche 4 x 4 sur fond vert dans `tools/sheets/`, son nom dans `tools/cut_costume.py`
   (`python tools/cut_costume.py` crée les 5 pelages), puis une entrée dans `Costume` et sa règle dans `Missions.costumeFor`.
 
+## Le dragon du volcan (fond d'écran animé)
+
+À l'écran d'accueil, un petit dragon remplace le chat ; dans les autres applis, le chat revient.
+Il se promène, dort quand la batterie passe sous 15 % (le feu s'éteint), et la nuit tombe entre 19 h et 21 h.
+Toucher = parler, double-tap = panneau. Hauteur et taille se règlent dans l'app. En mission il s'envole vers le volcan ; face à une arnaque il crache du feu.
+
+- `DragonWallpaper` (service Android, 30 images/s, en pause dès que l'accueil n'est plus visible) · `DragonScene` (le jeu et le dessin) ·
+  `World` (le lien avec `CatService`) · images : `python tools/cut_dragon.py`
+- Le décor suit le soleil : jour, crépuscule, nuit, calculés sur le téléphone d'après la date et le fuseau horaire (`Daylight`), sans localisation.
+- Éteindre le chat ou le dragon : boutons « Chat » et « Dragon » des réglages rapides (`Tiles`), panneau du chat, notification, ou l'app (`Power`).
+- Le fond d'écran vit seul. Le toucher ouvre une fenêtre transparente (`TalkActivity`) qui lance le service et le micro : Android l'exige.
+
 ## Messages WhatsApp
 
 « Hey Pixel… envoie un message à Awa pour lui dire que j'arrive » : il rédige, retrouve le contact, montre une carte de

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
+import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,6 +13,7 @@ import android.graphics.Color
 import android.graphics.PorterDuff
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -110,6 +112,9 @@ class MainActivity : Activity() {
         column.addView(hero())
         column.addView(quickActions())
         column.addView(voiceCard())
+        column.addView(wallpaperCard())
+        tilesCard = tilesCard()
+        column.addView(tilesCard)
         contactsCard = contactsCard()
         column.addView(contactsCard)
         column.addView(checklist())
@@ -187,6 +192,102 @@ class MainActivity : Activity() {
         return wrap(row)
     }
 
+    private lateinit var dragonSliders: LinearLayout
+
+    /** Vers la droite : plus bas, ou plus grand. Visible en revenant à l'écran d'accueil. */
+    private fun slider(name: String, min: Int, max: Int, value: Int, onChange: (Int) -> Unit) =
+        LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+            addView(text(name, 13f, color = MUTED), LinearLayout.LayoutParams(dp(64), -2))
+            addView(SeekBar(this@MainActivity).apply {
+                this.max = max - min
+                progress = value - min
+                contentDescription = "$name du dragon"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { if (fromUser) onChange(min + p) }
+                    override fun onStartTrackingTouch(sb: SeekBar) = Unit
+                    override fun onStopTrackingTouch(sb: SeekBar) = Unit
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+
+    private lateinit var wallpaperText: TextView
+    private lateinit var wallpaperButton: TextView
+
+    private fun wallpaperCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.dragon_thumb)
+            background = rounded(Color.BLACK, 16); clipToOutline = true
+        }, LinearLayout.LayoutParams(dp(56), dp(56)))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("Le dragon du volcan", 16f, bold = true, color = INK))
+        wallpaperText = text("", 12.5f, color = MUTED)
+        col.addView(wallpaperText)
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        wallpaperButton = chip("Installer", ACCENT, Color.WHITE) {
+            if (dragonSet()) { Power.dragon(this, !prefs.dragonOn); renderVoice() }
+            else runCatching { startActivity(DragonWallpaper.chooser(this)) }.onFailure {
+                Toast.makeText(this, "Ouvre Réglages → Fond d'écran → Fonds animés → Le dragon du volcan", Toast.LENGTH_LONG).show()
+            }
+        }
+        row.addView(wallpaperButton, LinearLayout.LayoutParams(-2, -2))
+
+        dragonSliders = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dragonSliders.addView(slider("Hauteur", -80, 60, prefs.dragonHeight) { prefs.dragonHeight = it })
+        dragonSliders.addView(slider("Taille", 65, 125, prefs.dragonSize) { prefs.dragonSize = it })
+        dragonSliders.addView(flatButton("Retirer ce fond d'écran") { confirmRemove() },
+            LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        row.background = null; row.elevation = 0f; row.setPadding(0, 0, 0, 0)
+        val outer = card()
+        box.addView(row); box.addView(dragonSliders)
+        outer.addView(box)
+        return wrap(outer)
+    }
+
+    private fun dragonSet() = runCatching { DragonWallpaper.isSet(this) }.getOrDefault(false)
+
+    private fun confirmRemove() {
+        AlertDialog.Builder(this)
+            .setTitle("Retirer le dragon du volcan ?")
+            .setMessage("Ton téléphone reprend son fond d'écran d'origine. Android ne me laisse pas retrouver la photo que tu avais avant : tu pourras la remettre dans les réglages.")
+            .setPositiveButton("Retirer") { _, _ -> Power.removeWallpaper(this); main.postDelayed({ renderVoice() }, 2000) }
+            .setNegativeButton("Garder", null)
+            .show()
+    }
+
+    private lateinit var tilesCard: View
+
+    /** Affichée tant que les deux boutons ne sont pas dans les réglages rapides. */
+    private fun tilesCard(): View {
+        val row = card().apply { gravity = Gravity.CENTER_VERTICAL; orientation = LinearLayout.HORIZONTAL }
+        row.addView(text("⏻", 24f, color = INK))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, dp(8), 0) }
+        col.addView(text("Éteindre en un geste", 16f, bold = true, color = INK))
+        col.addView(text("Deux boutons, Chat et Dragon, dans le volet du haut de ton téléphone.", 12.5f, color = MUTED))
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(chip("Ajouter", ACCENT, Color.WHITE) { addTiles() }, LinearLayout.LayoutParams(-2, -2))
+        return wrap(row)
+    }
+
+    private fun addTiles() {
+        val help = { Toast.makeText(this, "Ouvre le volet du haut → Modifier → fais glisser « Chat » et « Dragon »", Toast.LENGTH_LONG).show() }
+        if (Build.VERSION.SDK_INT < 33) { help(); return }
+        val bar = getSystemService(StatusBarManager::class.java)
+        fun ask(tile: Class<*>, label: Int, icon: Int, then: (Int) -> Unit) {
+            runCatching {
+                bar.requestAddTileService(ComponentName(this, tile), getString(label), Icon.createWithResource(this, icon), mainExecutor) { then(it) }
+            }.onFailure { help() }
+        }
+        fun failed(r: Int) = r >= 1000                         // codes d'erreur : la marque ne propose pas la demande
+        ask(CatTile::class.java, R.string.tile_cat, R.drawable.ic_stat_cat) { a ->
+            if (failed(a)) help()
+            else ask(DragonTile::class.java, R.string.tile_dragon, R.drawable.ic_stat_dragon) { b -> if (failed(b)) help() else renderVoice() }
+        }
+    }
+
     private lateinit var contactsCard: View
 
     /** Affichée seulement tant que les contacts ne sont pas autorisés. */
@@ -234,6 +335,15 @@ class MainActivity : Activity() {
     }
 
     private fun renderVoice() {
+        val dragon = dragonSet()
+        val awake = prefs.dragonOn
+        wallpaperText.text = if (dragon && !awake) "Dragon éteint : il ne reste que le paysage, qui suit l'heure."
+        else if (dragon) "Il vit sur ton écran d'accueil. Touche-le pour lui parler, double-tape pour écrire."
+        else "Un fond d'écran vivant qui t'écoute et part en mission."
+        wallpaperButton.text = if (!dragon) "Installer" else if (awake) "Éteindre" else "Rallumer"
+        wallpaperButton.background = rounded(if (dragon && awake) Color.parseColor("#64748B") else ACCENT, 18)
+        tilesCard.visibility = if (prefs.catTile && prefs.dragonTile) View.GONE else View.VISIBLE
+        dragonSliders.visibility = if (dragon) View.VISIBLE else View.GONE
         contactsCard.visibility = if (WhatsApp.contactsAllowed(this)) View.GONE else View.VISIBLE
         val on = voiceOn()
         voiceText.text = if (on) "Dis « Hey Pixel », attends son « Oui ? », puis parle. Écoute sur le téléphone, écran allumé seulement."
@@ -351,7 +461,7 @@ class MainActivity : Activity() {
     // ================================================================== état
 
     private fun refresh() {
-        val running = CatService.isRunning
+        val running = CatService.catOut
         renderHeroCat()
         heroTitle.text = if (running) "${prefs.catName} veille sur toi" else "${prefs.catName} fait la sieste"
         heroDot.background = GradientDrawable().apply {
@@ -368,7 +478,7 @@ class MainActivity : Activity() {
     }
 
     private fun renderHeroCat() {
-        val running = CatService.isRunning
+        val running = CatService.catOut
         val frame = if (running) "happy" else "sleep"
         runCatching { assets.open("sprites/$skin/$frame.png").use { heroCatBody.setImageBitmap(BitmapFactory.decodeStream(it)) } }
         runCatching {
@@ -443,13 +553,13 @@ class MainActivity : Activity() {
     // ================================================================== actions
 
     private fun onMainButton() {
-        if (CatService.isRunning) {
+        if (CatService.catOut) {
             startService(Intent(this, CatService::class.java).setAction(CatService.ACTION_STOP))
             main.postDelayed({ refresh() }, 400)
         } else launch(withScreen = true)
     }
 
-    private fun onSecondaryButton() = launch(withScreen = CatService.isRunning)
+    private fun onSecondaryButton() = launch(withScreen = CatService.catOut)
 
     private fun showCheckDialog() {
         save()

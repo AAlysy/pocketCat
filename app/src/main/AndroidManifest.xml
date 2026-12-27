@@ -16,6 +16,10 @@
     <!-- « Envoie un message à Maman » : retrouver le contact, sur le téléphone uniquement. Facultatif. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <!-- « Retirer ce fond d'écran » -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
+
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
@@ -45,6 +49,9 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+            </intent-filter>
         </activity>
 
         <!-- « Partager vers PocketCat » (texte, lien, capture) et « Vérifier avec PocketCat » (texte sélectionné) -->
@@ -72,6 +79,54 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <!-- Toucher le dragon : fenêtre transparente qui lance l'écoute -->
+        <activity
+            android:name=".TalkActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Fond d'écran vivant : dessiné seulement quand l'écran d'accueil est visible -->
+        <service
+            android:name=".DragonWallpaper"
+            android:exported="true"
+            android:label="@string/dragon_label"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/dragon_wallpaper" />
+        </service>
+
+        <!-- Boutons Chat et Dragon des réglages rapides -->
+        <service
+            android:name=".CatTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_cat"
+            android:label="@string/tile_cat"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+
+        <service
+            android:name=".DragonTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_dragon"
+            android:label="@string/tile_dragon"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
 
         <!-- Le chat qui flotte. mediaProjection quand l'écran est partagé,
              specialUse sinon (mode « chat seul », sans lecture d'écran). -->
