@@ -187,6 +187,12 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
     // fond d'écran vivant : à l'accueil, le dragon prend la place du chat (sauf pendant les jeux)
     private var wasHome = false
+
+    // « invité » : service lancé en touchant le dragon alors que le chat était rangé. Le chat ne s'installe pas,
+    // et le service s'arrête quand le dragon a fini et que l'accueil n'est plus à l'écran.
+    private var guest = false
+        set(v) { field = v; catOut = isRunning && !v }
+    private var guestSince = 0L
     private val home get() = World.visible && mode != Mode.GAME && mode != Mode.HUNT
     private val anchorX get() = if (home) World.headX else x + cat.viewWidth / 2f
     private val anchorTop get() = if (home) World.headY else y
@@ -226,6 +232,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACTION_DRAGON -> { Power.dragon(this, !prefs.dragonOn); if (!::cat.isInitialized) stopSelf(); return START_NOT_STICKY }
             ACTION_RELOAD -> { if (::cat.isInitialized) reloadLook(); return START_NOT_STICKY }
         }
         if (intent?.action == ACTION_VOICE) {
@@ -237,7 +244,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             val first = !::cat.isInitialized
             // ne pas couper un partage d'écran en cours : dans ce cas le micro est déjà pris, ou pas du tout
             if (first || !micReady && grabber?.active != true) goForeground(withScreen = false) else goForeground(grabber?.active == true)
-            if (first) setupCat(greet = false)
+            if (first) { guest = true; guestSince = now(); setupCat(greet = false) }
             main.postDelayed({ if (!destroyed && !speech.listening && mode != Mode.MISSION) talkOrType() }, if (first) 350 else 0)
             return START_NOT_STICKY
         }
@@ -247,9 +254,10 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
         // Android 14+ : startForeground(type mediaProjection) AVANT getMediaProjection
         val withScreen = data != null && resultCode != 0
+        guest = false
         goForeground(withScreen)
 
-        if (!::cat.isInitialized) setupCat()
+        if (!::cat.isInitialized) setupCat() else if (!home && mode != Mode.MISSION) cat.visibility = View.VISIBLE
 
         if (withScreen) {
             grabber?.stop()
@@ -291,6 +299,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
 
     override fun onDestroy() {
         isRunning = false
+        catOut = false
         destroyed = true
         running = false
         Choreographer.getInstance().removeFrameCallback(this)
@@ -298,7 +307,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         runCatching { unregisterReceiver(screenReceiver) }
         CatBus.onMessage = null
         wake.stop(); speech.cancel()
-        World.onTap = null; World.onDoubleTap = null; World.hold = false; World.idle()
+        World.onTap = null; World.onDoubleTap = null; World.onPower = null; World.hold = false; World.idle()
         grabber?.stop()
         grabber = null
         removePanel(); removeBubble(); removeQuip(); removeMouse(); removeMagic()
@@ -354,6 +363,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             }
         }
         World.onDoubleTap = { if (!speech.listening && mode != Mode.MISSION) showPanel() }
+        World.onPower = { main.post { if (!destroyed) getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification()) } }
         resumeLoop()
         if (greet) main.postDelayed({ say("Coucou ! Touche-moi pour me demander quelque chose 🐾", 4000) }, 900)
     }
@@ -436,6 +446,13 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             wasHome = atHome
             if (atHome) cat.visibility = View.INVISIBLE else if (mode != Mode.MISSION) cat.visibility = View.VISIBLE
             moveQuip()
+        }
+        if (guest) {
+            val playing = mode == Mode.GAME || mode == Mode.HUNT
+            if (!playing && mode != Mode.MISSION) cat.visibility = View.INVISIBLE
+            if (atHome || playing || mode == Mode.MISSION || mode == Mode.THINK || World.busy || speech.listening ||
+                bubble != null || panel != null || quip != null) guestSince = t
+            else if (t - guestSince > 3000) { stopSelf(); return }
         }
         World.hold = bubble != null || panel != null || quip != null
         if (atHome && mode != Mode.MISSION) {                // le dragon joue la scène : le chat ne calcule rien
@@ -1381,6 +1398,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = c.dp(6) })
         root.addView(play)
+        root.addView(powerRow(c))
 
         // Fenêtre focusable (pour le clavier) ; un toucher à l'extérieur la ferme
         val params = overlayParams(
@@ -1407,6 +1425,29 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         if (mode == Mode.SLEEP) mode = Mode.SIT
         setOverride("present", 900)
         lastInteraction = now()
+    }
+
+    /** Tout éteindre d'ici, sans passer par l'app. */
+    private fun powerRow(c: Context): View {
+        val fill = Color.parseColor("#F1F5F9")
+        val ink = Color.parseColor("#334155")
+        val row = LinearLayout(c).apply { setPadding(0, c.dp(8), 0, 0) }
+        fun add(v: View) = row.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { if (row.childCount > 0) marginStart = c.dp(6) })
+        val dragon = runCatching { DragonWallpaper.isSet(this) }.getOrDefault(false)
+        if (!guest) add(c.chip(if (dragon) "⏻ Chat" else "⏻ Ranger le chat", fill, ink) { removePanel(); stopSelf() })
+        if (dragon) {
+            val on = prefs.dragonOn
+            add(c.chip(if (on) "⏻ Dragon" else "🐉 Rallumer", fill, ink) {
+                removePanel(); Power.dragon(this, !on)
+                say(if (on) "Dragon éteint. Pour le rallumer : ce panneau, la notification ou le volet du haut." else "Le dragon est de retour 🐉", 4000)
+            })
+            var sure = false
+            add(c.chip("🖼️ Retirer", fill, ink) { v ->
+                if (sure) { removePanel(); Power.removeWallpaper(this) }
+                else { sure = true; (v as TextView).text = "Sûr ?"; v.setTextColor(Color.parseColor("#B91C1C")) }
+            })
+        }
+        return row
     }
 
     private fun removePanel() {
@@ -1781,6 +1822,13 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Ranger le chat", stop).build())
+            .apply {
+                if (runCatching { DragonWallpaper.isSet(this@CatService) }.getOrDefault(false)) {
+                    val dragon = PendingIntent.getService(this@CatService, 2,
+                        Intent(this@CatService, CatService::class.java).setAction(ACTION_DRAGON), PendingIntent.FLAG_IMMUTABLE)
+                    addAction(Notification.Action.Builder(null, if (prefs.dragonOn) "Éteindre le dragon" else "Rallumer le dragon", dragon).build())
+                }
+            }
             .build()
     }
 
@@ -1788,6 +1836,7 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         const val ACTION_STOP = "com.aalysy.pocketcat.STOP"
         const val ACTION_RELOAD = "com.aalysy.pocketcat.RELOAD"
         const val ACTION_TALK = "com.aalysy.pocketcat.TALK"
+        const val ACTION_DRAGON = "com.aalysy.pocketcat.DRAGON"
         const val ACTION_VOICE = "com.aalysy.pocketcat.VOICE"
         private const val LEAVE_MS = 1600L         // salut, canne, cape
         private const val SMOKE_MS = 720L
@@ -1805,5 +1854,8 @@ class CatService : Service(), SensorEventListener, Choreographer.FrameCallback {
         private const val SLEEP_AFTER_MS = 90_000L
 
         @Volatile var isRunning = false
+
+        /** Le chat est vraiment sorti (pas seulement le service, prêté au dragon). */
+        @Volatile var catOut = false
     }
 }

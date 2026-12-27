@@ -80,6 +80,31 @@ def creatures():
         save(im, n)
 
 
+def daylight(f, keep):
+    """Plein jour, tiré du même dessin : ciel repeint en bleu, nuages et fumée blanchis, sol éclairé au soleil."""
+    lum = f.mean(-1)
+    y = np.arange(H)
+    # le ciel nu, ligne par ligne : la colonne x = 500 descend jusqu'aux collines sans rien croiser d'autre qu'un nuage
+    clean = lambda v: np.pad(np.array([np.percentile(v[i, 490:660] if i < 1370 else v[i, 490:512], 30) for i in range(1490)]),
+                             (0, H - 1490), mode="edge")
+    cold = f[..., 2] - f[..., 0]
+    ref, sky_cold = clean(lum), clean(cold)
+    # la terre commence au premier pixel nettement plus sombre ou plus froid que le ciel
+    land = ((lum < ref[:, None] - 42) | (cold > sky_cold[:, None] + 45) | (keep[..., 0] > 0.3)) & (y[:, None] > 1360)
+    land = cv2.morphologyEx(land.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    top = np.where(land.any(0), land.argmax(0), 1600)
+    top = cv2.medianBlur(top.astype(np.float32)[None], 5)[0]
+    mask = cv2.GaussianBlur((y[:, None] >= top[None]).astype(np.float32), (0, 0), 1.0)[..., None]
+    t = np.clip(y / 1500, 0, 1)
+    sky = np.stack([np.interp(t, [0, 0.45, 0.8, 1], c) for c in ((38, 78, 150, 214), (120, 164, 208, 232), (200, 226, 240, 240))], -1)
+    white = np.clip((lum - ref[:, None] - 4) / 34, 0, 1) * np.clip((y[:, None] - 1100) / 40, 0, 1)
+    white = cv2.GaussianBlur(white.astype(np.float32), (0, 0), 1.0)[..., None] * 0.8
+    sky = sky[:, None] * (1 - white) + 255 * white
+    ground = 255 * (np.clip(f * np.array([1.2, 1.42, 1.18]), 0, 255) / 255) ** 0.8
+    ground = ground * (1 - keep) + f * keep
+    return sky * (1 - mask) + ground * mask
+
+
 def scenery():
     bg = cv2.cvtColor(cv2.imread(os.path.join(SHEETS, "dragon_decor.jpg")), cv2.COLOR_BGR2RGB)
     s = H / bg.shape[0]
@@ -99,7 +124,7 @@ def scenery():
     big = cv2.resize(glow, (W, H))[..., None]
     night = f * np.array([0.33, 0.38, 0.62]) * (1 - keep) + f * keep + big * np.array([150, 60, 10])
     hot = glow[..., None] * np.array([90, 38, 8]) + cv2.resize(lava.astype(np.float32), (W // 4, H // 4))[..., None] * 25
-    for n, im in (("dusk", f), ("night", night), ("glow", hot)):
+    for n, im in (("dusk", f), ("day", daylight(f, keep)), ("night", night), ("glow", hot)):
         Image.fromarray(np.clip(im, 0, 255).astype(np.uint8)).save(os.path.join(OUT, f"{n}.webp"), quality=93, method=6)
 
 

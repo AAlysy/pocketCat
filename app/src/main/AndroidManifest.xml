@@ -16,6 +16,8 @@
     <!-- « Envoie un message à Maman » : retrouver le contact, sur le téléphone uniquement. Facultatif. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
+    <!-- « Retirer ce fond d'écran » -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
 
     <queries>
@@ -46,6 +48,9 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
             </intent-filter>
         </activity>
 
@@ -96,6 +101,31 @@
             <meta-data
                 android:name="android.service.wallpaper"
                 android:resource="@xml/dragon_wallpaper" />
+        </service>
+
+        <!-- Boutons Chat et Dragon des réglages rapides -->
+        <service
+            android:name=".CatTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_cat"
+            android:label="@string/tile_cat"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+
+        <service
+            android:name=".DragonTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_dragon"
+            android:label="@string/tile_dragon"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
         </service>
 
         <!-- Le chat qui flotte. mediaProjection quand l'écran est partagé,

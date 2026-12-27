@@ -1,6 +1,7 @@
 package com.aalysy.pocketcat
 
 import android.content.Context
+import android.content.SharedPreferences
 
 /** Réglages de l'app (SharedPreferences). La clé API reste sur le téléphone. */
 class Prefs(context: Context) {
@@ -61,6 +62,23 @@ class Prefs(context: Context) {
     var dragonSize: Int
         get() = sp.getInt("dragon_size", 100)
         set(v) = sp.edit().putInt("dragon_size", v.coerceIn(65, 125)).apply()
+
+    /** Dragon éteint : il ne reste que le paysage, sans animation. */
+    var dragonOn: Boolean
+        get() = sp.getBoolean("dragon_on", true)
+        set(v) = sp.edit().putBoolean("dragon_on", v).apply()
+
+    /** Boutons déjà posés dans les réglages rapides. */
+    var catTile: Boolean
+        get() = sp.getBoolean("tile_cat", false)
+        set(v) = sp.edit().putBoolean("tile_cat", v).apply()
+
+    var dragonTile: Boolean
+        get() = sp.getBoolean("tile_dragon", false)
+        set(v) = sp.edit().putBoolean("tile_dragon", v).apply()
+
+    fun watch(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
+    fun unwatch(l: SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)
 
     var bestScore: Int
         get() = sp.getInt("best_score", 0)

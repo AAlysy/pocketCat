@@ -14,6 +14,7 @@ import android.graphics.Typeface
 import java.util.Calendar
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -51,6 +52,11 @@ class DragonScene(context: Context) {
     var battery = 100
     var charging = false
 
+    /** Éteint : le paysage seul, immobile. */
+    var off = false
+    private var light = Daylight.at(System.currentTimeMillis())
+    private var lightAt = 0L
+
     var act = Act.IDLE
         private set
     private var t0 = 0L
@@ -87,6 +93,10 @@ class DragonScene(context: Context) {
         blendMode = BlendMode.PLUS
         shader = RadialGradient(0f, 0f, 300f, intArrayOf(Color.rgb(95, 46, 12), Color.rgb(34, 16, 4), Color.BLACK),
             floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+    }
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(0f, 0f, 260f, intArrayOf(Color.argb(150, 255, 236, 170), Color.argb(50, 255, 226, 150), Color.argb(0, 255, 226, 150)),
+            floatArrayOf(0.2f, 0.5f, 1f), Shader.TileMode.CLAMP)
     }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.rgb(45, 40, 70); textSize = 40f; textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD
@@ -132,7 +142,7 @@ class DragonScene(context: Context) {
     fun hit(px: Float, py: Float): Boolean {
         val ux = (px - dx) / s
         val uy = (py - dy) / s
-        return act != Act.AWAY && abs(ux - bodyX()) < 170f * size && uy > ground - 310f * size && uy < ground + 40f
+        return !off && act != Act.AWAY && abs(ux - bodyX()) < 170f * size && uy > ground - 310f * size && uy < ground + 40f
     }
 
     private fun walkX(): Float {
@@ -148,7 +158,7 @@ class DragonScene(context: Context) {
             Act.IDLE -> when {
                 hold -> { nextIdle = now + 3000; lastCare = now }
                 tired && now - idleSince > 8_000 && now - lastCare > 25_000 -> play(Act.NAP)
-                nightAmount() == 1f && now - lastCare > 60_000 && now - idleSince > 45_000 -> play(Act.NAP)
+                bedtime() && now - lastCare > 60_000 && now - idleSince > 45_000 -> play(Act.NAP)
                 now > nextIdle -> {
                     val since = idleSince
                     val r = Random.nextFloat()
@@ -163,7 +173,7 @@ class DragonScene(context: Context) {
             Act.WALK -> { val n = walkX(); if (n == walkTo || hold) { x = n; rest() } }
             Act.YAWN -> if (el > 1300) rest()
             Act.STRETCH -> if (el > 1400) rest()
-            Act.NAP -> if (!tired && nightAmount() < 1f) idle()
+            Act.NAP -> if (!tired && !bedtime()) idle()
             Act.POKED -> if (el > 1900) idle()
             Act.HAPPY -> if (el > 1800) idle()
             Act.WORRIED, Act.SAD -> if (el > 4500) idle()
@@ -186,21 +196,31 @@ class DragonScene(context: Context) {
 
     fun draw(c: Canvas) {
         now = System.currentTimeMillis()
-        update()
+        if (!off) update()
         place()
+        if (abs(now - lightAt) > 15_000) { light = Daylight.at(now); lightAt = now }
         val time = now % 3_600_000L / 1000f
-        val night = nightAmount()
+        val night = light.night
+        val day = light.day
         c.save()
         c.translate(dx, dy)
         c.scale(s, s)
 
         dst.set(0f, 0f, W, H)
         img.alpha = 255
-        if (night < 1f) c.drawBitmap(art.scenery("dusk"), null, dst, img)
+        if (night < 1f && day < 1f) c.drawBitmap(art.scenery("dusk"), null, dst, img)
+        if (day > 0f) { img.alpha = (day * 255).toInt(); c.drawBitmap(art.scenery("day"), null, dst, img); img.alpha = 255 }
         if (night > 0f) { img.alpha = (night * 255).toInt(); c.drawBitmap(art.scenery("night"), null, dst, img); img.alpha = 255 }
         plus.alpha = ((0.35f + 0.3f * sin(time * 2.1f) + 0.15f * sin(time * 5.3f)).coerceIn(0f, 1f) * 255).toInt()
         c.drawBitmap(art.scenery("glow"), null, dst, plus)
+        if (light.disc > 0f) sun(c)
         if (night > 0f) sky(c, time, night)
+
+        if (off) {
+            sprite(c, "embers", FIRE_X, ground + 18f * size, size)
+            c.restore()
+            return
+        }
 
         if (act == Act.AWAY) {                              // il explore : une lueur au cratère
             shape.color = Color.argb((140 + 110 * sin(time * 4f)).toInt(), 255, 214, 120)
@@ -211,6 +231,21 @@ class DragonScene(context: Context) {
         fire(c, time)
         if (act != Act.LEAVE && act != Act.AWAY) dragon(c, time)
         if (now < speechUntil) bubble(c)
+        c.restore()
+    }
+
+    /** Il traverse le ciel du lever au coucher, orangé quand il est bas. */
+    private fun sun(c: Canvas) {
+        val sx = W / 2 + light.sun * 420f
+        val sy = 1130f - 720f * cos(light.sun.coerceIn(-1f, 1f) * PI / 2).toFloat()
+        val g = (150 + 95 * light.day).toInt()
+        val b = (90 + 110 * light.day).toInt()
+        c.save()
+        c.translate(sx, sy)
+        halo.alpha = (light.disc * 255).toInt()
+        c.drawCircle(0f, 0f, 260f, halo)
+        shape.color = Color.argb((light.disc * 255).toInt(), 255, g, b)
+        c.drawCircle(0f, 0f, 62f, shape)
         c.restore()
     }
 
@@ -342,16 +377,10 @@ class DragonScene(context: Context) {
         c.drawText(speech, cx, y + 53f, ink)
     }
 
-    /** 0 = crépuscule, 1 = nuit. Passage progressif matin et soir. */
-    private fun nightAmount(): Float {
-        val cal = Calendar.getInstance()
-        val h = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f
-        return when {
-            h < 6f || h >= 21f -> 1f
-            h < 8f -> 1f - (h - 6f) / 2f
-            h >= 19f -> (h - 19f) / 2f
-            else -> 0f
-        }
+    /** L'heure de dormir, indépendante du soleil : en hiver il fait nuit bien avant le coucher du dragon. */
+    private fun bedtime(): Boolean {
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return h < 6 || h >= 22
     }
 
     private fun ease(u: Float) = u * u * (3f - 2f * u)

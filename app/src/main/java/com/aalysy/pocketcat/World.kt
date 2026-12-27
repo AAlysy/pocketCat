@@ -14,6 +14,9 @@ object World {
     var onTap: (() -> Boolean)? = null
     var onDoubleTap: (() -> Unit)? = null
 
+    /** Dragon allumé, éteint ou retiré : la notification du chat se met à jour. */
+    var onPower: (() -> Unit)? = null
+
     val headX get() = scene?.headX ?: 0f
     val headY get() = scene?.headY ?: 0f
 
@@ -26,6 +29,10 @@ object World {
 
     // La mission continue même si on quitte l'écran d'accueil : on retient où elle en est.
     private var pending: ((DragonScene) -> Unit)? = null
+
+    /** Une demande est en cours : écoute, réflexion ou mission. */
+    val busy get() = pending != null
+
     private fun replay(s: DragonScene) { s.hold = hold; pending?.invoke(s) ?: s.idle() }
 
     private fun stay(a: (DragonScene) -> Unit) { pending = a; scene?.let(a) }

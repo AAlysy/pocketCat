@@ -39,6 +39,8 @@ Toucher = parler, double-tap = panneau. Hauteur et taille se règlent dans l'app
 
 - `DragonWallpaper` (service Android, 30 images/s, en pause dès que l'accueil n'est plus visible) · `DragonScene` (le jeu et le dessin) ·
   `World` (le lien avec `CatService`) · images : `python tools/cut_dragon.py`
+- Le décor suit le soleil : jour, crépuscule, nuit, calculés sur le téléphone d'après la date et le fuseau horaire (`Daylight`), sans localisation.
+- Éteindre le chat ou le dragon : boutons « Chat » et « Dragon » des réglages rapides (`Tiles`), panneau du chat, notification, ou l'app (`Power`).
 - Le fond d'écran vit seul. Le toucher ouvre une fenêtre transparente (`TalkActivity`) qui lance le service et le micro : Android l'exige.
 
 ## Messages WhatsApp

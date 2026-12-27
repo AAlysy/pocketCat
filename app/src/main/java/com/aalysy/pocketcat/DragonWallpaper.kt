@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
@@ -23,6 +24,7 @@ class DragonWallpaper : WallpaperService() {
 
     private inner class DragonEngine : Engine(), Choreographer.FrameCallback {
         private val scene = DragonScene(this@DragonWallpaper)
+        private val prefs = Prefs(this@DragonWallpaper)
         private val main = Handler(Looper.getMainLooper())
         private var drawing = false
         private var ready = false
@@ -35,8 +37,14 @@ class DragonWallpaper : WallpaperService() {
         private var lastTap = 0L
         private val singleTap = Runnable { if (World.onTap?.invoke() != true) talk() }
 
+        /** Éteint, rallumé ou réglé pendant que l'accueil est visible derrière. */
+        private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (drawing && key?.startsWith("dragon_") == true) { stop(); start() }
+        }
+
         override fun onCreate(holder: SurfaceHolder) {
             super.onCreate(holder)
+            prefs.watch(changed)
             setTouchEventsEnabled(true)
         }
 
@@ -59,6 +67,7 @@ class DragonWallpaper : WallpaperService() {
 
         override fun onDestroy() {
             stop()
+            prefs.unwatch(changed)
             super.onDestroy()
         }
 
@@ -66,9 +75,10 @@ class DragonWallpaper : WallpaperService() {
             if (drawing || !ready) return
             drawing = true
             readBattery()
-            val p = Prefs(this@DragonWallpaper)
-            scene.adjust(p.dragonHeight, p.dragonSize)
-            if (isPreview) scene.idle() else World.show(scene)
+            scene.adjust(prefs.dragonHeight, prefs.dragonSize)
+            scene.off = !prefs.dragonOn && !isPreview
+            if (isPreview) scene.idle() else if (!scene.off) World.show(scene)
+            lastDraw = 0L
             Choreographer.getInstance().postFrameCallback(this)
         }
 
@@ -90,7 +100,9 @@ class DragonWallpaper : WallpaperService() {
                 val c = runCatching { surfaceHolder.lockHardwareCanvas() }.getOrNull()
                 if (c != null) try { scene.draw(c) } finally { runCatching { surfaceHolder.unlockCanvasAndPost(c) } }
             }
-            Choreographer.getInstance().postFrameCallback(this)
+            // dragon éteint : une image par minute suffit pour suivre la lumière du jour
+            if (scene.off) Choreographer.getInstance().postFrameCallbackDelayed(this, 60_000)
+            else Choreographer.getInstance().postFrameCallback(this)
         }
 
         private fun readBattery() {

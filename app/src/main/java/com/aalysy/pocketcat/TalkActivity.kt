@@ -37,13 +37,14 @@ class TalkActivity : Activity() {
             startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             finish(); return
         }
-        if (!Mic.allowed(this) && !asked) {
+        val quiet = intent.getBooleanExtra(EXTRA_QUIET, false)          // réveiller le chat, sans se mettre à écouter
+        if (!quiet && !Mic.allowed(this) && !asked) {
             asked = true
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             return                                          // onResume revient après la réponse
         }
         done = true
-        startForegroundService(Intent(this, CatService::class.java).setAction(CatService.ACTION_TALK))
+        startForegroundService(Intent(this, CatService::class.java).apply { if (!quiet) action = CatService.ACTION_TALK })
         // rester visible le temps que le service obtienne le micro
         main.postDelayed({ finish() }, 700)
     }
@@ -52,4 +53,6 @@ class TalkActivity : Activity() {
         super.finish()
         @Suppress("DEPRECATION") overridePendingTransition(0, 0)
     }
+
+    companion object { const val EXTRA_QUIET = "quiet" }
 }

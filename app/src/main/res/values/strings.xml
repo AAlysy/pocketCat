@@ -4,4 +4,6 @@
     <string name="share_label">Vérifier avec PocketCat</string>
     <string name="dragon_label">Le dragon du volcan</string>
     <string name="dragon_description">Un petit dragon vit sur ton écran d\'accueil. Touche-le, parle-lui : il part en mission pour toi.</string>
+    <string name="tile_cat">Chat</string>
+    <string name="tile_dragon">Dragon</string>
 </resources>
